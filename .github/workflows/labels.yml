@@ -1,0 +1,14 @@
+# Labels each pull request by the files it changes (see .github/labeler.yml).
+# pull_request_target so it also works for forks; it reads only the list of changed files, never runs their code.
+name: Labels
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/labeler@v7

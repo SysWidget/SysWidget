@@ -1,0 +1,13 @@
+# Labels for pull requests, by the files they change (workflows/labels.yml).
+translation:
+  - changed-files:
+      - any-glob-to-any-file: 'lang/**'
+ci:
+  - changed-files:
+      - any-glob-to-any-file: ['.github/**', 'tools/**', 'build.bat', 'stamp.ps1']
+docs:
+  - changed-files:
+      - any-glob-to-any-file: ['README.md', 'docs/**', '**/*.md']
+code:
+  - changed-files:
+      - any-glob-to-any-file: '*.cs'
