@@ -51,7 +51,7 @@ Requires Windows 10 or 11 (uses the .NET Framework that ships with Windows). Eve
 
 <p align="center">
   <img src="docs/menu.png" width="280" alt="Right-click menu">&nbsp;&nbsp;
-  <img src="docs/settings.png" width="450" alt="Settings window: section order, colors and details">
+  <img src="docs/settings.png" width="450" alt="Settings window, Plugins tab: an installed plugin with its options, and one to install">
 </p>
 
 ### About the FPS counter
