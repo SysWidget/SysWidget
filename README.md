@@ -43,6 +43,7 @@ Requires Windows 10 or 11 (uses the .NET Framework that ships with Windows). Eve
   - *Appearance*: normal or compact layout, a dark, Windows accent color or light background, filled / line / bar graphs, size, opacity, language.
   - *General*: Start with Windows, update checks, keyboard shortcuts, what to do when a fullscreen game or video is in front (nothing, switch to mini, hide), update interval, graph length, °C or °F, network speed in MB/s or Mb/s, the ping server, and exporting or importing your settings.
   - *Alerts*: a Windows notification when the CPU or GPU stays too hot, RAM too full or a drive nearly full.
+  - *Plugins*: add-ons that bring more stats, menu actions and shortcuts (see [Plugins](#plugins) below).
 - **Now playing** shows what's playing in Spotify, a browser or any other player, with previous / play-pause / next buttons.
 - While a window or a fullscreen app covers the widget, it stops drawing (it keeps measuring), so it costs even less.
 - It checks this repo's releases for updates (about once every 6 hours) and shows a small yellow dot plus an *Update to vX.Y.Z now* menu item when there is one. One click downloads the release, checks it against the SHA-256 in the release notes, installs it with your current choices and restarts SysWidget; your settings stay. You can turn update checks off in Settings.
@@ -58,6 +59,14 @@ Requires Windows 10 or 11 (uses the .NET Framework that ships with Windows). Eve
 FPS is read from Windows' own graphics event tracing (the same source PresentMon uses). Nothing is injected into games, so it's safe with anti-cheat. Windows only allows this for programs running as admin, which is why it relies on **Start with Windows** (a scheduled task with highest privileges, so there's no UAC prompt at login).
 
 In true *exclusive* fullscreen no normal window can be drawn over a game. Use borderless/windowed fullscreen to see the widget in-game, or turn on **Settings → General → Show in games through RivaTuner**: SysWidget then hands the Mini mode sections to [RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) (it comes with MSI Afterburner), which shows them in games' on-screen display, exclusive fullscreen included. SysWidget itself still never touches the game; which games show the overlay is set in RivaTuner.
+
+## Plugins
+
+Plugins add their own stats to the widget (shown like CPU or RAM: in the panel, the mini row and column and their cards), items to the right-click menu, keyboard shortcuts and options. Find and install them in **Settings → Plugins**; the list comes from [SysWidget/syswidget-plugins](https://github.com/SysWidget/syswidget-plugins), where every plugin is reviewed before it's added, and each download is checked against its SHA-256. A plugin can be turned off, updated or removed in the same place, and runs only while it's turned on.
+
+A plugin is either a .NET DLL that SysWidget loads or a program in any language that talks to SysWidget in JSON over its standard input and output. [Making a plugin](https://github.com/SysWidget/syswidget-plugins/blob/main/docs/making-plugins.md) explains both, with two samples to start from.
+
+Plugins run their own code on your PC with the same rights as SysWidget, so only install the ones you trust.
 
 ## Languages
 

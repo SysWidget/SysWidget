@@ -14,10 +14,11 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using SysWidget.Plugins;
 
 sealed partial class WidgetForm
 {
-    static bool selfTesting;
+    internal static bool selfTesting;
     static List<KeyValuePair<string, RectangleF>> textLog; // every text drawn while a check listens (see Txt)
 
     sealed class TestLog
@@ -91,6 +92,37 @@ sealed partial class WidgetForm
                 CloseIslandNow();
             }
         }
+        PluginShots(dir, save);
+    }
+
+    // Plugins: the panel with a plugin's stats, the row and its card, and Settings > Plugins.
+    void PluginShots(string dir, Action<string> save)
+    {
+        var saved = plugins; string err;
+        string root = Path.Combine(Path.GetTempPath(), "SysWidget-shots-" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+        try
+        {
+            plugins = new PluginManager(this, root);
+            var p = new Plugin(plugins, PluginInfo.Parse("{\"id\":\"sample\",\"name\":\"Sample plugin\",\"version\":\"1.0.0\",\"type\":\"dll\",\"main\":\"Sample.dll\",\"description\":\"Shows what a plugin can add.\",\"author\":\"Dimokat\"}", out err), Path.Combine(root, "sample"));
+            p.TestInstance = new TestPlugin(); plugins.Installed.Add(p); p.Start();
+            for (int i = 0; i < 40; i++) { p.SetStat("load", new Stat("TST", (40 + i % 9).ToString(CultureInfo.InvariantCulture) + "%") { Value2 = "3.1 GHz", Text = "a test plugin", Graph = 30 + (i * 37 % 50), GraphMax = 100 }); Sample(); }
+            string sha = new string('a', 64);
+            plugins.Catalog = PluginManager.ParseCatalog("{\"plugins\":[" +
+                Manifest("world-clock", "exe", ",\"description\":\"The time in another city.\",\"author\":\"Dimokat\",\"download\":{\"url\":\"https://example.com/a.zip\",\"sha256\":\"" + sha + "\"}") + "," +
+                Manifest("uptime", "dll", ",\"description\":\"How long Windows has been running.\",\"author\":\"Dimokat\",\"download\":{\"url\":\"https://example.com/b.zip\",\"sha256\":\"" + sha + "\"}") + "]}", out err);
+            miniPref = false; Relayout(); save("plugin-full");
+            miniPref = true; miniDir = 1; Relayout(); save("plugin-row");
+            OpenIsland(PluginManager.SectionId("sample", "load")); RunAnimation(new List<double>());
+            var c = Stopwatch.StartNew(); while (Ms(c) < 1200) { Application.DoEvents(); Thread.Sleep(20); }
+            BuildIslandContent(); save("plugin-row-card"); CloseIslandNow();
+            using (var sw = new SettingsWindow(this, dpi))
+            {
+                sw.TestOpenPlugin("sample"); sw.TestTabHeight(5);
+                using (var b = sw.TestBitmap()) b.Save(Path.Combine(dir, "settings-plugins.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            p.Stop();
+        }
+        finally { plugins = saved; try { Directory.Delete(root, true); } catch { } }
     }
 
     // ------------------------------------------------------------------ the run
@@ -110,6 +142,7 @@ sealed partial class WidgetForm
         TestIsland(log, 2, "column");
         TestFullscreenEdge(log);
         TestFpsInGames(log);
+        TestPlugins(log);
         TestSettingsWindow(log);
         TestLanguages(log);
     }
@@ -500,6 +533,211 @@ sealed partial class WidgetForm
         log.Line("");
     }
 
+    // ---- plugins: plugin.json, shortcuts, the catalog, a plugin's stats/menu/shortcut/options, the program protocol,
+    // installing from a zip and removing. Runs in a folder of its own: your plugins aren't loaded or touched.
+    sealed class TestPlugin : IPlugin
+    {
+        public int Clicks, KeyPresses, Stops; public string LastKey, LastValue; public IPluginHost Host;
+        public void Start(IPluginHost host)
+        {
+            Host = host;
+            host.SetStat("load", new Stat("TST", "42%") { Value2 = "3.1 GHz", Text = "a test plugin", Graph = 42, GraphMax = 100 });
+            host.SetStat("bar", new Stat("BAR", "70%") { Bar = 0.7, Color = "#FF8A65" });
+            host.AddMenuItem("do", "Do the test thing", () => Clicks++);
+            host.AddMenuItem("boom", "Throws", () => { throw new InvalidOperationException("boom"); });
+            host.AddHotkey("key", "Test key", "Ctrl+Alt+Shift+F12", () => KeyPresses++);
+            host.AddToggle("on", "A toggle", true);
+            host.AddChoice("pick", "A choice", new[] { "one", "two", "three" }, "two");
+            host.AddText("name", "A text", "hello");
+            host.SettingChanged += (k, v) => { LastKey = k; LastValue = v; };
+        }
+        public void Stop() { Stops++; }
+    }
+
+    static string Manifest(string id, string type, string extra)
+    {
+        return "{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"version\":\"1.0.0\",\"type\":\"" + type + "\",\"main\":\"" + id + "." + type + "\"" + extra + "}";
+    }
+
+    List<string> PluginMenuTexts()
+    {
+        var l = new List<string>();
+        foreach (ToolStripItem it in menu.Items) if ((it.Tag as string) == "plugin" && it is ToolStripMenuItem) l.Add(it.Text);
+        return l;
+    }
+
+    void TestPlugins(TestLog log)
+    {
+        log.Line("== Plugins");
+        string err;
+        var good = PluginInfo.Parse("{\"id\":\"test-plugin\",\"name\":\"Test\",\"version\":\"1.2.0\",\"type\":\"dll\",\"main\":\"Test.dll\",\"minApp\":\"1.0.0\"}", out err);
+        log.Check(good != null && good.Id == "test-plugin" && good.Blocker(VersionText) == null, "plugin.json: a good one reads (" + err + ")");
+        foreach (var bad in new[] {
+            "{\"id\":\"Bad Id\",\"name\":\"x\",\"version\":\"1.0\",\"type\":\"dll\",\"main\":\"x.dll\"}",
+            "{\"id\":\"ok\",\"name\":\"x\",\"version\":\"one\",\"type\":\"dll\",\"main\":\"x.dll\"}",
+            "{\"id\":\"ok\",\"name\":\"x\",\"version\":\"1.0\",\"type\":\"bat\",\"main\":\"x.bat\"}",
+            "{\"id\":\"ok\",\"name\":\"x\",\"version\":\"1.0\",\"type\":\"exe\",\"main\":\"..\\\\x.exe\"}",
+            "{\"id\":\"ok\",\"name\":\"x\",\"version\":\"1.0\",\"type\":\"exe\",\"main\":\"x.dll\"}",
+            "{\"id\":\"ok\",\"name\":\"x\",\"version\":\"1.0\",\"type\":\"exe\",\"main\":\"x.exe\",\"download\":{\"url\":\"http://example.com/x.zip\",\"sha256\":\"00\"}}",
+            "{\"id\":\"data\",\"name\":\"x\",\"version\":\"1.0\",\"type\":\"exe\",\"main\":\"x.exe\"}",
+            "[1,2]", "not json" })
+            log.Check(PluginInfo.Parse(bad, out err) == null && err != null, "plugin.json: refuses " + bad + " (" + err + ")");
+        var later = PluginInfo.Parse(Manifest("later", "exe", ",\"minApp\":\"99.0\""), out err);
+        log.Check(later != null && later.Blocker(VersionText) == "99.0", "plugin.json: one for a newer SysWidget is recognised");
+        var v110 = PluginInfo.Parse(Manifest("ver", "exe", "").Replace("1.0.0", "1.10.0"), out err);
+        var v19 = PluginInfo.Parse(Manifest("ver", "exe", "").Replace("1.0.0", "1.9"), out err);
+        log.Check(v110 != null && v19 != null && v110.NewerThan(v19) && !v19.NewerThan(v110), "versions compare as numbers (1.10.0 > 1.9)");
+
+        uint mo, vk;
+        log.Check(PluginManager.ParseShortcut("Ctrl+Alt+T", out mo, out vk) && mo == 3 && vk == 'T', "shortcut Ctrl+Alt+T");
+        log.Check(PluginManager.ParseShortcut("shift+win+f5", out mo, out vk) && mo == 12 && vk == 0x74, "shortcut Shift+Win+F5");
+        log.Check(PluginManager.ParseShortcut("F9", out mo, out vk) && !PluginManager.ParseShortcut("T", out mo, out vk) && !PluginManager.ParseShortcut("Ctrl+", out mo, out vk) &&
+                  !PluginManager.ParseShortcut("Ctrl+A+B", out mo, out vk) && !PluginManager.ParseShortcut("Ctrl+Banana", out mo, out vk) && !PluginManager.ParseShortcut("", out mo, out vk), "shortcut rules");
+        log.Check(PluginManager.FormatShortcut("alt+ctrl+t") == "Ctrl+Alt+T" && PluginManager.FormatShortcut("ctrl+pgup") == "Ctrl+PageUp" && PluginManager.FormatShortcut("win+1") == "Win+1" &&
+                  PluginManager.FormatShortcut("nonsense") == "", "shortcuts are written the same way: " + PluginManager.FormatShortcut("ctrl+pgup"));
+
+        string sha = new string('a', 64), dl = ",\"download\":{\"url\":\"https://example.com/p.zip\",\"sha256\":\"" + sha + "\"}";
+        var cat = PluginManager.ParseCatalog("{\"plugins\":[" + Manifest("alpha", "exe", dl) + "," + Manifest("Broken", "exe", dl) + "," + Manifest("alpha", "dll", dl) + "," +
+                                             Manifest("beta", "dll", dl) + "," + Manifest("nodownload", "exe", "") + "," + Manifest("future", "exe", dl + ",\"minApp\":\"99.0\"") + "]}", out err);
+        log.Check(cat != null && cat.Count == 3 && cat.Find(x => x.Id == "alpha").Type == "exe", "catalog: good entries only, the first of a duplicate (" + (cat == null ? err : cat.Count.ToString(CultureInfo.InvariantCulture)) + ")");
+        log.Check(PluginManager.ParseCatalog("{}", out err) == null && PluginManager.ParseCatalog("<html>", out err) == null, "catalog: refuses a file that isn't one");
+
+        var saved = plugins; bool oldMini = miniPref; int oldDir = miniDir;
+        string root = Path.Combine(Path.GetTempPath(), "SysWidget-selftest-" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+        try
+        {
+            plugins = new PluginManager(this, root);
+            // ---- a DLL plugin at work
+            var p = new Plugin(plugins, PluginInfo.Parse("{\"id\":\"selftest\",\"name\":\"Self-test\",\"version\":\"1.0.0\",\"type\":\"dll\",\"main\":\"SelfTest.dll\"}", out err), Path.Combine(root, "selftest"));
+            var tp = new TestPlugin(); p.TestInstance = tp;
+            plugins.Installed.Add(p);
+            p.Start();
+            string load = PluginManager.SectionId("selftest", "load"), bar = PluginManager.SectionId("selftest", "bar");
+            var secs = new List<string>(Sections());
+            log.Check(p.Running && p.Error == null, "plugin: runs (" + p.Error + ")");
+            log.Check(secs.Contains(load) && secs.Contains(bar), "plugin: its stats are sections: " + string.Join(", ", secs));
+            log.Check(IsShown(load, false) && IsShown(load, true), "plugin: a new stat shows in the panel and in mini mode");
+            log.Check(Title(load) == "Self-test \u00B7 TST", "plugin: the stat's title: " + Title(load));
+            log.Check(string.Join(",", Array.ConvertAll(DetailsOf(load), d => d[0])) == "info,graph" && string.Join(",", Array.ConvertAll(DetailsOf(bar), d => d[0])) == "bar", "plugin: details follow what the stat has");
+            log.Check(ColorOf(bar).ToArgb() == Color.FromArgb(0xFF, 0x8A, 0x65).ToArgb(), "plugin: the stat's colour comes from the plugin");
+            for (int i = 0; i < 5; i++) Sample();
+            log.Check(plugins.Stat(load).History.Count >= 5, "plugin: its graph fills as the widget samples");
+            miniPref = false; Relayout(); CheckLayout(log, "plugin full", null);
+            log.Check(sectionRects.ContainsKey(load) && sectionRects.ContainsKey(bar), "plugin: drawn in the panel");
+            miniPref = true; miniDir = 2; Relayout(); CheckLayout(log, "plugin column", null);
+            log.Check(sectionRects.ContainsKey(load), "plugin: drawn in the column");
+            miniDir = 1; Relayout(); CheckLayout(log, "plugin row", null);
+            log.Check(sectionRects.ContainsKey(load), "plugin: drawn in the row");
+            foreach (var id in new[] { load, bar })
+            {
+                textLog = new List<KeyValuePair<string, RectangleF>>();
+                using (var b = new Bitmap(1, 1)) using (var g = Graphics.FromImage(b))
+                {
+                    int cw = (int)Math.Round(300 * s); float ch = DrawCard(g, id, cw); var tl = textLog; textLog = null;
+                    CheckTexts(log, "plugin card " + id, tl, cw, ch);
+                    log.Check(ch > 30 * s, "plugin: the card for " + id + " has content");
+                }
+            }
+            int w0 = W;
+            tp.Host.SetStat("load", new Stat("TST", "12345%") { Value2 = "3.1 GHz", Text = "a test plugin", Graph = 50, GraphMax = 100 });
+            int w1 = W;
+            tp.Host.SetStat("load", new Stat("TST", "1%") { Value2 = "3.1 GHz", Text = "a test plugin", Graph = 1, GraphMax = 100 });
+            log.Check(w1 > w0 && W == w1, "plugin: the row grows for a wider value and keeps its width when it shrinks (" + w0 + ", " + w1 + ", " + W + ")");
+            tp.Host.SetStat("load", new Stat("TST", "1%") { Graph = 1 });
+            log.Check(string.Join(",", Array.ConvertAll(DetailsOf(load), d => d[0])) == "graph", "plugin: details change with the stat");
+
+            FillPluginMenu(); FillPluginMenu();
+            var items = PluginMenuTexts();
+            log.Check(items.Count == 2 && items[0] == "Do the test thing", "plugin: menu items, once: " + string.Join(", ", items));
+            foreach (ToolStripItem it in menu.Items) if (it.Text == "Do the test thing") it.PerformClick();
+            log.Check(tp.Clicks == 1, "plugin: a menu item calls the plugin");
+            foreach (ToolStripItem it in menu.Items) if (it.Text == "Throws") it.PerformClick();
+            log.Check(p.Running && p.Error != null && p.Error.Contains("boom"), "plugin: its exception is caught and shown, the widget goes on: " + p.Error);
+            p.Error = null;
+
+            var hk = p.Hotkeys.Find(h => h.Key == "key");
+            log.Check(hk != null && hk.Shortcut == "Ctrl+Alt+Shift+F12" && !hk.Failed && hk.Id < 0, "plugin: its shortcut is listed (the test doesn't take keys from your widget)");
+            if (hk != null)
+            {
+                p.Call(hk.Pressed, hk.Title); log.Check(tp.KeyPresses == 1, "plugin: a shortcut calls the plugin");
+                p.SetShortcut(hk, "ctrl+alt+y"); log.Check(hk.Shortcut == "Ctrl+Alt+Y" && p.GetSetting("hotkey.key") == "Ctrl+Alt+Y", "plugin: a shortcut can be changed");
+                p.SetShortcut(hk, ""); log.Check(hk.Shortcut == "", "plugin: a shortcut can be turned off");
+            }
+            log.Check(p.GetSetting("on") == "1" && p.GetSetting("pick") == "two" && p.GetSetting("name") == "hello" && p.GetSetting("nope") == null, "plugin: options start at their defaults");
+            p.SetSetting("pick", "three");
+            log.Check(p.GetSetting("pick") == "three" && tp.LastKey == "pick" && tp.LastValue == "three", "plugin: changing an option tells the plugin");
+
+            plugins.Catalog = cat;
+            using (var sw = new SettingsWindow(this, dpi))
+            {
+                int h0 = sw.TestTabHeight(0); sw.TestOpenPlugin("selftest"); int h5 = sw.TestTabHeight(5); sw.TestPaint();
+                plugins.CatalogError = "test"; sw.TestPaint(); plugins.CatalogError = null; plugins.LastError = "test"; sw.TestPaint(); plugins.LastError = null;
+                log.Check(h5 == h0, "settings: the Plugins tab keeps the window's height (it scrolls) " + h0 + "/" + h5);
+            }
+
+            plugins.SetEnabled(p, false);
+            log.Check(tp.Stops == 1 && !p.Running && !new List<string>(Sections()).Contains(load) && p.Menu.Count == 0 && p.Hotkeys.Count == 0, "plugin: turned off, Stop is called and its stats, menu items and shortcut go");
+            FillPluginMenu();
+            log.Check(PluginMenuTexts().Count == 0, "plugin: no menu items while it's off");
+            log.Check(order.Contains(load), "plugin: while it's off, its stats keep their place");
+            plugins.Installed.Remove(p); ForgetPluginSections("selftest");
+            log.Check(!order.Contains(load) && !known.Contains(load), "plugin: removing it forgets its stats");
+
+            // ---- a program plugin's messages
+            var p2 = new Plugin(plugins, PluginInfo.Parse(Manifest("proto", "exe", ""), out err), Path.Combine(root, "proto"));
+            plugins.Installed.Add(p2); p2.TestRun();
+            var exeP = new ExePlugin(p2, "proto.exe"); p2.exe = exeP;
+            exeP.Handle("{\"op\":\"stat\",\"key\":\"t\",\"label\":\"TMP\",\"value\":\"21\u00B0C\",\"graph\":21.5,\"bar\":0.5,\"color\":\"#123456\"}");
+            exeP.Handle("{\"op\":\"menu\",\"key\":\"m\",\"text\":\"From a program\"}");
+            exeP.Handle("{\"op\":\"hotkey\",\"key\":\"h\",\"title\":\"Key\",\"shortcut\":\"Ctrl+Alt+H\"}");
+            exeP.Handle("{\"op\":\"toggle\",\"key\":\"a\",\"title\":\"A\",\"value\":true}");
+            exeP.Handle("{\"op\":\"choice\",\"key\":\"b\",\"title\":\"B\",\"options\":[\"x\",\"y\"],\"value\":\"y\"}");
+            exeP.Handle("{\"op\":\"text\",\"key\":\"c\",\"title\":\"C\",\"value\":\"hi\"}");
+            exeP.Handle("not json"); exeP.Handle("{\"op\":\"stat\",\"key\":\"Bad Key\"}"); exeP.Handle("{\"op\":\"dance\"}"); exeP.Handle("{\"op\":\"hotkey\",\"key\":\"x\",\"shortcut\":\"Banana\"}");
+            var pst = plugins.Stat(PluginManager.SectionId("proto", "t"));
+            log.Check(pst != null && pst.S.Value == "21\u00B0C" && pst.S.Graph == 21.5 && pst.S.Bar == 0.5 && ColorOf(pst.Id).ToArgb() == Color.FromArgb(0x12, 0x34, 0x56).ToArgb(), "protocol: a stat");
+            log.Check(p2.Menu.Count == 1 && p2.Hotkeys.Count == 1 && p2.GetSetting("a") == "1" && p2.GetSetting("b") == "y" && p2.GetSetting("c") == "hi", "protocol: menu item, shortcut and options");
+            log.Check(p2.Running && p2.Error == null && File.Exists(Path.Combine(p2.DataFolder, "log.txt")), "protocol: mistakes go to the plugin's log and it keeps running");
+            p2.Stop(); plugins.Installed.Remove(p2); ForgetPluginSections("proto");
+
+            // ---- installing from a zip (plugin.json in a folder inside it), again (an update), removing
+            string zip = Path.Combine(root, "z.zip");
+            using (var za = System.IO.Compression.ZipFile.Open(zip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                using (var wr = new StreamWriter(za.CreateEntry("zplug/plugin.json").Open())) wr.Write(Manifest("zplug", "exe", ""));
+                using (var wr = new StreamWriter(za.CreateEntry("zplug/zplug.exe").Open())) wr.Write("not really a program");
+            }
+            plugins.InstallFile(zip);
+            var zp = plugins.Find("zplug");
+            log.Check(zp != null && File.Exists(Path.Combine(Path.Combine(root, "zplug"), "plugin.json")) && plugins.LastError == null && plugins.Busy == null, "install: from a zip (" + plugins.LastError + ")");
+            plugins.InstallFile(zip);
+            log.Check(plugins.Installed.FindAll(x => x.Info.Id == "zplug").Count == 1 && plugins.LastError == null, "install: again replaces it");
+            if (zp != null) plugins.Remove(plugins.Find("zplug"));
+            log.Check(plugins.Find("zplug") == null && !Directory.Exists(Path.Combine(root, "zplug")), "install: remove takes its folder away");
+            string badZip = Path.Combine(root, "bad.zip");
+            using (var za = System.IO.Compression.ZipFile.Open(badZip, System.IO.Compression.ZipArchiveMode.Create))
+                using (var wr = new StreamWriter(za.CreateEntry("readme.txt").Open())) wr.Write("no plugin here");
+            plugins.InstallFile(badZip);
+            log.Check(plugins.LastError != null && plugins.Busy == null && plugins.Installed.Count == 0, "install: a zip without plugin.json is refused: " + plugins.LastError);
+            plugins.LastError = null;
+
+            // ---- what's in the folder at start
+            foreach (var d in new[] { "good", "wrong" }) Directory.CreateDirectory(Path.Combine(root, d));
+            File.WriteAllText(Path.Combine(Path.Combine(root, "good"), "plugin.json"), Manifest("good", "exe", ""));
+            File.WriteAllText(Path.Combine(Path.Combine(root, "good"), "good.exe"), "x");
+            File.WriteAllText(Path.Combine(Path.Combine(root, "wrong"), "plugin.json"), Manifest("other", "exe", ""));
+            plugins.LoadInstalled();
+            log.Check(plugins.Find("good") != null && plugins.LoadErrors.ContainsKey("wrong") && plugins.Installed.Count == 1, "start: installed plugins load, a misnamed folder is reported");
+        }
+        catch (Exception ex) { log.Check(false, "plugins: " + ex); }
+        finally
+        {
+            plugins = saved; miniPref = oldMini; miniDir = oldDir; Relayout();
+            try { Directory.Delete(root, true); } catch { }
+        }
+        log.Line("");
+    }
+
     // ---- settings window: every tab, height and drawing time
     void TestSettingsWindow(TestLog log)
     {
@@ -508,7 +746,7 @@ sealed partial class WidgetForm
         using (var sw = new SettingsWindow(this, dpi))
         {
             var heights = new List<string>(); var times = new List<double>();
-            for (int t = 0; t < 5; t++)
+            for (int t = 0; t < 6; t++)
             {
                 var clock = Stopwatch.StartNew();
                 int h = sw.TestTabHeight(t); sw.TestPaint();
@@ -518,7 +756,7 @@ sealed partial class WidgetForm
             }
             log.Line("Tab heights: " + string.Join(", ", heights) + " px; first pass: " + Stats(times));
             var per = new List<string>(); times.Clear();
-            for (int t = 0; t < 5; t++)
+            for (int t = 0; t < 6; t++)
             {
                 var c1 = Stopwatch.StartNew(); sw.TestTabHeight(t); double m1 = Ms(c1);
                 c1.Restart(); sw.TestPaint(); double m2 = Ms(c1);
@@ -572,7 +810,7 @@ sealed partial class WidgetForm
                     using (var b = new Bitmap(1, 1)) using (var g = Graphics.FromImage(b))
                     { int cw = (int)Math.Round(300 * s); float ch = DrawCard(g, id, cw); var tl = textLog; textLog = null; CheckTexts(log, code + " card " + id, tl, cw, ch); }
                 }
-                using (var sw = new SettingsWindow(this, dpi)) for (int t = 0; t < 5; t++) { sw.TestTabHeight(t); sw.TestPaint(); }
+                using (var sw = new SettingsWindow(this, dpi)) for (int t = 0; t < 6; t++) { sw.TestTabHeight(t); sw.TestPaint(); }
                 using (var tw = new TipsWindow(dpi)) log.Check(tw.Height < Screen.FromRectangle(Body).WorkingArea.Height, code + ": How to use fits on screen");
             }
             catch (Exception ex) { textLog = null; log.Check(false, code + ": " + ex.GetType().Name + ": " + ex.Message); }

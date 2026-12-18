@@ -560,6 +560,7 @@ sealed partial class WidgetForm
                 }
                 default:
                 {
+                    if (IsPluginId(id)) { PluginTile(g, draw, ref y, ref any, id, c); break; }
                     var gp = GpuById(id); if (gp == null) break;
                     bool t = Opt(id, "temp") && HasTemp(gp);
                     string num = gp.Number > 0 ? gp.Number.ToString(CultureInfo.InvariantCulture) : null;
@@ -619,6 +620,7 @@ sealed partial class WidgetForm
     // Small line icons, drawn in the section's colour inside a sz x sz box centred on (cx, cy).
     void TileIcon(Graphics g, string kind, float cx, float cy, float sz, Color c)
     {
+        if (IsPluginId(kind)) { PluginIcon(g, kind, cx, cy, sz, c); return; }
         float u = sz / 2;
         using (var p = new Pen(c, Math.Max(1f, 1.3f * s)) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
         using (var b = new SolidBrush(c))

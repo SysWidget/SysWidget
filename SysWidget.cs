@@ -420,6 +420,7 @@ sealed partial class WidgetForm : Form
         FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; Text = "SysWidget";
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         LoadSettings();
+        InitPlugins();
         Lang.CacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SysWidget", "lang");
         Lang.Load(langChoice);
         UpdatePanelColor();
@@ -688,6 +689,7 @@ sealed partial class WidgetForm : Form
         ctTimer.Enabled = PassThrough;
         StartUpdateChecks();
         ApplyHotkeys();
+        if (!selfTesting) plugins.StartEnabled();
         CheckFullscreen();
         if (!tipsSeen)
         {
@@ -723,6 +725,7 @@ sealed partial class WidgetForm : Form
         UnregisterHotKey(Handle, 1); UnregisterHotKey(Handle, 2);
         if (rtss) Rtss.Clear();
         HidePopup();
+        if (plugins != null) plugins.StopAll();
         if (!skipSave) SaveSettings();
         pdh.Dispose();
         if (fps != null) fps.Dispose();
@@ -817,6 +820,7 @@ sealed partial class WidgetForm : Form
         if (IsLive("battery")) Battery.Sample();
         if (IsLive("ping")) { pinger.Send(); float pm = pinger.Ms; hPing.Add(float.IsNaN(pm) ? 0 : pm); }
         if (IsLive("media") && tick % 2 == 0) NowPlaying.Poll();
+        if (plugins != null) plugins.Sample();
     }
 
     void SampleGpus(bool onAC)
@@ -1271,6 +1275,7 @@ sealed partial class WidgetForm : Form
                 return sgap;
             }
         }
+        if (IsPluginId(id)) return DrawPluginSection(g, id, x, w, ref y, gh, sgap, c);
         var gpu = GpuById(id); if (gpu == null) return 0;
         string label = GpuLabel(gpu) + " \u00B7 " + gpu.Name;
         bool temp = Opt(id, "temp") && HasTemp(gpu);
@@ -1344,6 +1349,7 @@ sealed partial class WidgetForm : Form
                 }
                 default:
                 {
+                    if (IsPluginId(id)) { PluginSeg(g, draw, ref x, y, ref any, id, c); break; }
                     var gp = GpuById(id); if (gp == null) break;
                     bool t = Opt(id, "temp") && HasTemp(gp);
                     if (gp.Idle) Seg(g, draw, ref x, y, ref any, GpuLabel(gp), c, Lang.T("gpu.idle.short"), brDim, "100%", null, null, t ? tTemp : null);
@@ -1555,6 +1561,7 @@ sealed partial class WidgetForm : Form
             case 0x312: // WM_HOTKEY
                 if (m.WParam.ToInt64() == 1) SetHidden(!hidden);
                 else if (m.WParam.ToInt64() == 2) { miniPref = !miniPref; Relayout(); AutoDirection(); SaveSettings(); }
+                else if (plugins != null) plugins.HotkeyPressed((int)m.WParam.ToInt64());
                 return;
             case WM_MOUSEACTIVATE: m.Result = (IntPtr)3; /*MA_NOACTIVATE*/ return;
             case WM_NCRBUTTONDOWN: return;
@@ -1735,7 +1742,7 @@ sealed partial class WidgetForm : Form
         var all = new List<string> { "cpu" };
         foreach (var g in gpus) all.Add("gpu:" + g.Key);
         all.AddRange(new[] { "fps", "ram", "net", "ping", "disk", "battery", "media" });
-        order = order.FindAll(id => id.StartsWith("gpu:") || Array.IndexOf(BaseSections, id) >= 0);
+        order = order.FindAll(id => id.StartsWith("gpu:") || IsPluginId(id) || Array.IndexOf(BaseSections, id) >= 0);
         for (int i = 0; i < all.Count; i++)
         {
             if (order.Contains(all[i])) continue;
@@ -1764,7 +1771,7 @@ sealed partial class WidgetForm : Form
     }
 
     internal IEnumerable<string> Sections() { foreach (var id in order) if (Available(id)) yield return id; }
-    bool Available(string id) { return id == "battery" ? Battery.Present : !id.StartsWith("gpu:") || GpuById(id) != null; }
+    bool Available(string id) { return id == "battery" ? Battery.Present : IsPluginId(id) ? PluginStatOf(id) != null : !id.StartsWith("gpu:") || GpuById(id) != null; }
     Gpu GpuById(string id) { foreach (var g in gpus) if ("gpu:" + g.Key == id) return g; return null; }
     bool IsLive(string id) { return Available(id) && ShownNow(id, mini); }
 
@@ -1800,12 +1807,14 @@ sealed partial class WidgetForm : Form
     internal string Title(string id)
     {
         if (Array.IndexOf(BaseSections, id) >= 0) return Lang.T("section." + id);
+        if (IsPluginId(id)) return PluginTitle(id);
         var g = GpuById(id); return g == null ? id : GpuLabel(g) + " \u00B7 " + g.Name;
     }
 
     internal string[][] DetailsOf(string id)
     {
         string[] keys;
+        if (IsPluginId(id)) return Array.ConvertAll(PluginDetailKeys(id), k => new[] { k, Lang.T("detail." + k) });
         switch (id)
         {
             case "cpu": keys = new[] { "temp", "graph" }; break;
@@ -1840,6 +1849,7 @@ sealed partial class WidgetForm : Form
     {
         switch (key) { case "cpu": return cCpu; case "fps": return cFps; case "ram": return cRam; case "net": return cDown; case "net.up": return cUp; case "disk": return cDisk;
                      case "ping": return cPing; case "battery": return cBat; case "media": return cMedia; }
+        if (IsPluginId(key)) return PluginDefaultColor(key);
         int i = gpus.FindIndex(g => "gpu:" + g.Key == key);
         return GpuPalette[Math.Max(0, i) % GpuPalette.Length];
     }
@@ -1892,6 +1902,7 @@ sealed partial class WidgetForm : Form
         int cap = HistoryCap;
         hCpu = hCpu.Resized(cap); hDown = hDown.Resized(cap); hUp = hUp.Resized(cap); hFps = hFps.Resized(cap); hPing = hPing.Resized(cap);
         foreach (var g in gpus) g.History = g.History.Resized(cap);
+        if (plugins != null) plugins.ResizeHistory(cap);
     }
 
     // ---- keyboard shortcuts: Ctrl+Alt+W hides/shows the widget, Ctrl+Alt+M switches mini mode (from any app)
@@ -1984,6 +1995,8 @@ sealed partial class WidgetForm : Form
                     break;
                 default:
                 {
+                    var ps = PluginStatOf(id);
+                    if (ps != null) { label = ps.Label; value = ps.S.Value == null ? null : ps.S.Value + (ps.S.Value2 != null ? "  " + ps.S.Value2 : ""); break; }
                     var gp = GpuById(id); if (gp == null) continue;
                     label = GpuLabel(gp);
                     value = gp.Idle ? Lang.T("gpu.idle.short") : Pct(gp.Load) + (Opt(id, "temp") && HasTemp(gp) && TempText(gp.Temp) != null ? "  " + TempText(gp.Temp) : "");
@@ -2210,6 +2223,7 @@ sealed partial class WidgetForm : Form
         miHide = new ToolStripMenuItem(Lang.T("menu.hide"), null, delegate { SetHidden(!hidden); });
         menu.Items.Add(miHide); menu.Items.Add(new ToolStripSeparator());
         menu.Opening += delegate { miHide.Text = Lang.T(hidden ? "menu.unhide" : "menu.hide"); };
+        menu.Opening += delegate { FillPluginMenu(); }; // plugins' items go under Hide
         menu.Items.Add(miMini);
         menu.Opening += delegate { miMini.Checked = miniPref; };
         // What the mouse does over the widget: one choice instead of two separate switches.
@@ -2891,6 +2905,7 @@ sealed partial class WidgetForm : Form
                 else if (k == "minidir") miniDir = v == "row" ? 1 : v == "column" ? 2 : 0;
                 else if (k == "minivert") miniVert = v == "1";
                 else if (k == "rtss") rtss = v == "1";
+                else if (k == "pluginsoff") pluginsOff = Split(v);
                 else if (k == "version") lastVersion = v;
                 else if (k == "notes") doneNotes = v.Replace("\\n", "\n");
                 else if (k == "alerts")
@@ -2940,7 +2955,7 @@ sealed partial class WidgetForm : Form
                 "fullscreen=" + (fsMode == 1 ? "mini" : fsMode == 2 ? "hide" : "off"), "hotkeys=" + (hotkeys ? "1" : "0"), "hoverapps=" + (hoverApps ? "1" : "0"),
                 "alerts=" + AlertsText(), "known=" + string.Join(",", known), "tips=" + (tipsSeen ? "1" : "0"),
                 "ministyle=" + (islandStyle ? "island" : "classic"), "islandpop=" + (islandPop ? "1" : "0"),
-                "minidir=" + (miniDir == 1 ? "row" : miniDir == 2 ? "column" : "auto"), "minivert=" + (miniVert ? "1" : "0"), "rtss=" + (rtss ? "1" : "0"), "version=" + VersionText,
+                "minidir=" + (miniDir == 1 ? "row" : miniDir == 2 ? "column" : "auto"), "minivert=" + (miniVert ? "1" : "0"), "rtss=" + (rtss ? "1" : "0"), "pluginsoff=" + string.Join(",", plugins != null ? new List<string>(plugins.Disabled) : pluginsOff), "version=" + VersionText,
                 "notes=" + (doneNotes ?? "").Replace("\r", "").Replace("\n", "\\n") });
         }
         catch { }

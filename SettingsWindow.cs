@@ -12,11 +12,11 @@ sealed class SettingsWindow : Form
 {
     readonly WidgetForm w;
     readonly float d;                        // DPI scale
-    int tab;                                 // 0 sections, 1 mini mode, 2 appearance, 3 general, 4 alerts
+    int tab;                                 // 0 sections, 1 mini mode, 2 appearance, 3 general, 4 alerts, 5 plugins
     string colorKey;                         // colour being picked (strip open under its section)
     readonly List<Hit> hits = new List<Hit>();
     Font fText, fBold, fSmall, fHead;
-    static readonly string[] Tabs = { "settings.tab.sections", "settings.tab.mini", "settings.tab.appearance", "settings.tab.general", "settings.tab.alerts" };
+    static readonly string[] Tabs = { "settings.tab.sections", "settings.tab.mini", "settings.tab.appearance", "settings.tab.general", "settings.tab.alerts", "settings.tab.plugins" };
     static readonly Color[] Swatches =
     {
         Color.FromArgb(0x4F, 0xC3, 0xF7), Color.FromArgb(0x64, 0xB5, 0xF6), Color.FromArgb(0x79, 0x86, 0xCB), Color.FromArgb(0xBA, 0x68, 0xC8),
@@ -38,7 +38,7 @@ sealed class SettingsWindow : Form
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         MakeFonts();
         BackColor = Bg; // what shows for a moment while Windows resizes or uncovers the window
-        ClientSize = new Size(S(520), S(420));
+        ClientSize = new Size(S(560), S(420));
         KeyDown += (o, e) => { if (e.KeyCode == Keys.Escape) Close(); };
     }
 
@@ -103,10 +103,11 @@ sealed class SettingsWindow : Form
             if (tallest == 0)
             {
                 int keep = tab; string keepKey = colorKey;
-                for (int i = 0; i < Tabs.Length; i++) { tab = i; colorKey = null; tallest = Math.Max(tallest, (int)Math.Ceiling(Build(g, false))); }
+                for (int i = 0; i < PluginsTab; i++) { tab = i; colorKey = null; tallest = Math.Max(tallest, (int)Math.Ceiling(Build(g, false))); }
                 tab = keep; colorKey = keepKey;
             }
-            tallest = Math.Max(tallest, (int)Math.Ceiling(Build(g, false)));
+            if (tab != PluginsTab) tallest = Math.Max(tallest, (int)Math.Ceiling(Build(g, false)));
+            else Build(g, false); // measures how far the list scrolls
             int max = Screen.FromControl(this).WorkingArea.Height - (Height - ClientSize.Height);
             int h = Math.Min(tallest, Math.Max(S(200), max));
             if (ClientSize.Height != h) ClientSize = new Size(ClientSize.Width, h);
@@ -148,13 +149,30 @@ sealed class SettingsWindow : Form
             if (hits[i].R.Contains(e.Location)) { hits[i].Click(); hoverHit = -2; Reflow(); return; }
     }
 
-    bool Hover(RectangleF r) { return r.Contains(PointToClient(Cursor.Position)); }
+    bool Hover(RectangleF r)
+    {
+        var p = PointToClient(Cursor.Position);
+        if (scrolling) { if (p.Y < viewTop) return false; p.Y += (int)Math.Round(scroll); }
+        return r.Contains(p);
+    }
 
-    void Add(RectangleF r, Action a, bool draw) { if (draw) hits.Add(new Hit { R = r, Click = a }); }
+    // Clickable areas; in the scrolling tab they move with the list and only the visible part counts.
+    void Add(RectangleF r, Action a, bool draw)
+    {
+        if (!draw) return;
+        if (scrolling) { r.Y -= scroll; r.Intersect(new RectangleF(0, viewTop, ClientSize.Width, ClientSize.Height - viewTop)); if (r.IsEmpty) return; }
+        hits.Add(new Hit { R = r, Click = a });
+    }
 
     // ------------------------------------------------------------------ layout (draw == false only measures)
     // For the self-test: show a tab (returns the window height) and draw it into a bitmap; the window stays hidden.
     internal int TestTabHeight(int t) { tab = t; colorKey = null; Reflow(); return ClientSize.Height; }
+    internal Bitmap TestBitmap()
+    {
+        var b = new Bitmap(ClientSize.Width, ClientSize.Height);
+        using (var g = Graphics.FromImage(b)) { g.Clear(Bg); g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit; Build(g, true); }
+        return b;
+    }
     internal void TestPaint()
     {
         using (var b = new Bitmap(ClientSize.Width, ClientSize.Height)) using (var g = Graphics.FromImage(b))
@@ -179,7 +197,11 @@ sealed class SettingsWindow : Form
                 else if (Hover(r)) using (var p = Round(r, S(6))) using (var b = new SolidBrush(Color.FromArgb(10, 255, 255, 255))) g.FillPath(b, p);
                 Center(g, Lang.T(Tabs[i]), tab == i ? fBold : fText, tab == i ? Ink : Dim, r);
             }
-            Add(r, () => { tab = t; colorKey = null; }, draw);
+            Add(r, () =>
+            {
+                tab = t; colorKey = null;
+                if (t == PluginsTab) { scroll = 0; var pm = w.Plugins; if (pm != null && pm.Catalog == null && !pm.CatalogLoading) pm.FetchCatalog(); }
+            }, draw);
         }
         y += S(32) + S(16);
 
@@ -187,7 +209,8 @@ sealed class SettingsWindow : Form
         else if (tab == 1) y = MiniTab(g, draw, x, width, y);
         else if (tab == 2) y = AppearanceTab(g, draw, x, width, y);
         else if (tab == 3) y = GeneralTab(g, draw, x, width, y);
-        else y = AlertsTab(g, draw, x, width, y);
+        else if (tab == 4) y = AlertsTab(g, draw, x, width, y);
+        else y = PluginsArea(g, draw, x, width, y);
         return y + S(16);
     }
 
@@ -386,6 +409,217 @@ sealed class SettingsWindow : Form
         return Choice(g, draw, x + S(30), width - S(30), y, null, Array.ConvertAll(values, v => fmt(v)), Array.IndexOf(values, at), k => w.SetAlert(i, true, values[k]));
     }
 
+    // ------------------------------------------------------------------ plugins (this tab scrolls; the window keeps its height)
+    const int PluginsTab = 5;
+    float scroll, scrollMax, viewTop; bool scrolling;
+    string pluginOpen; // the plugin whose options are open
+    internal void TestOpenPlugin(string id) { pluginOpen = id; }
+    static readonly Color Hot = Color.FromArgb(0xEF, 0x53, 0x50), Warn = Color.FromArgb(0xFF, 0xA7, 0x26);
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (tab != PluginsTab || scrollMax <= 0) return;
+        scroll = Math.Max(0, Math.Min(scrollMax, scroll - e.Delta / 120f * S(48)));
+        hoverHit = -2; Invalidate();
+    }
+
+    float PluginsArea(Graphics g, bool draw, float x, float width, float y)
+    {
+        viewTop = y - S(8);
+        var state = g.Save();
+        if (draw) { g.SetClip(new RectangleF(0, viewTop, ClientSize.Width, ClientSize.Height - viewTop)); g.TranslateTransform(0, -scroll); }
+        scrolling = true;
+        float end;
+        try { end = PluginsList(g, draw, x, width - S(4), y); }
+        finally { scrolling = false; g.Restore(state); }
+        float view = ClientSize.Height - viewTop, content = end + S(16) - viewTop;
+        scrollMax = Math.Max(0, content - view);
+        if (scroll > scrollMax) scroll = scrollMax;
+        if (draw && scrollMax > 0)
+        {
+            float th = Math.Max(S(24), view * view / content), ty = viewTop + (view - th) * (scroll / scrollMax);
+            using (var p = Round(new RectangleF(ClientSize.Width - S(7), ty + S(3), S(3), th - S(6)), S(1.5f))) using (var b = new SolidBrush(Color.FromArgb(70, Ink))) g.FillPath(b, p);
+        }
+        return y; // not part of the window's height
+    }
+
+    float PluginsList(Graphics g, bool draw, float x, float width, float y)
+    {
+        var pm = w.Plugins;
+        y = Note(g, draw, x, width, y, Lang.T("settings.plugins.note"));
+        if (pm == null) return y;
+        if (pm.LastError != null) y = Note(g, draw, x, width, y - S(4), pm.LastError, Hot);
+
+        if (draw) Txt(g, Upper(Lang.T("settings.plugins.installed")), fHead, Dim, x, y);
+        y += S(22);
+        if (pm.Installed.Count == 0 && pm.LoadErrors.Count == 0) y = Note(g, draw, x, width, y, Lang.T("settings.plugins.none"));
+        foreach (var p in new List<Plugin>(pm.Installed)) y = InstalledRow(g, draw, x, width, y, pm, p);
+        foreach (var kv in pm.LoadErrors) y = Note(g, draw, x, width, y, kv.Key + ": " + kv.Value, Warn);
+        y += S(8);
+
+        if (draw) Txt(g, Upper(Lang.T("settings.plugins.available")), fHead, Dim, x, y);
+        if (!pm.CatalogLoading && pm.Catalog != null) SmallButton(g, draw, x + width, y + S(7), Lang.T("settings.plugins.refresh"), () => pm.FetchCatalog(), false);
+        y += S(22);
+        if (pm.CatalogLoading) y = Note(g, draw, x, width, y, Lang.T("settings.plugins.loading"));
+        else if (pm.CatalogError != null)
+        {
+            y = Note(g, draw, x, width, y, Lang.F("settings.plugins.error", pm.CatalogError), Warn);
+            y = ButtonRow(g, draw, x, width, y - S(4), new[] { Lang.T("settings.plugins.retry") }, new Action[] { () => pm.FetchCatalog() }) + S(12);
+        }
+        else if (pm.Catalog != null)
+        {
+            int shown = 0;
+            foreach (var e in pm.Catalog) { if (pm.Find(e.Id) != null) continue; y = CatalogRow(g, draw, x, width, y, pm, e); shown++; }
+            if (shown == 0) y = Note(g, draw, x, width, y, Lang.T("settings.plugins.empty"));
+        }
+        y += S(4);
+        return ButtonRow(g, draw, x, width, y, new[] { Lang.T("settings.plugins.fromfile"), Lang.T("settings.plugins.folder"), Lang.T("settings.plugins.make") },
+            new Action[] { InstallFromFile, () => pm.OpenFolder(), () => WidgetForm.OpenLink(PluginManager.DocsUrl) });
+    }
+
+    float InstalledRow(Graphics g, bool draw, float x, float width, float y, PluginManager pm, Plugin p)
+    {
+        string id = p.Info.Id; bool on = !pm.Disabled.Contains(id);
+        float cy = y + S(15);
+        var cb = new RectangleF(x, cy - S(9), S(18), S(18));
+        if (draw) Check(g, cb, on);
+        Add(Inflate(cb, S(4)), () => pm.SetEnabled(p, !on), draw);
+
+        float bx = x + width;
+        bx = SmallButton(g, draw, bx, cy, Lang.T("settings.plugins.remove"), () => ConfirmRemove(pm, p), false);
+        if (p.Running && (p.Settings.Count > 0 || p.Hotkeys.Count > 0))
+            bx = SmallButton(g, draw, bx, cy, Lang.T("settings.plugins.options") + (pluginOpen == id ? "  \u25B4" : "  \u25BE"), () => pluginOpen = pluginOpen == id ? null : id, pluginOpen == id);
+        var upd = pm.UpdateFor(p);
+        if (upd != null) bx = SmallButton(g, draw, bx, cy, pm.Busy == id ? Lang.T("settings.plugins.installing") : Lang.F("settings.plugins.update", upd.Version), pm.Busy == null ? (Action)(() => pm.Install(upd)) : null, true);
+        NameLine(g, draw, x + S(30), bx - S(8), y, p.Info.Name, p.Info.Version, on);
+        y += S(30);
+
+        string blocker = p.Info.Blocker(WidgetForm.AppVersionText);
+        if (p.Error != null) y = Note(g, draw, x + S(30), width - S(30), y - S(4), Lang.F("settings.plugins.failed", p.Error), Hot);
+        else if (blocker != null) y = Note(g, draw, x + S(30), width - S(30), y - S(4), Lang.F("settings.plugins.needs", blocker), Warn);
+        else y = Note(g, draw, x + S(30), width - S(30), y - S(4), About(p.Info));
+        if (pluginOpen == id && p.Running) y = PluginOptions(g, draw, x + S(30), width - S(30), y - S(2), p);
+        return y;
+    }
+
+    float CatalogRow(Graphics g, bool draw, float x, float width, float y, PluginManager pm, PluginInfo e)
+    {
+        float cy = y + S(15);
+        string blocker = e.Blocker(WidgetForm.AppVersionText);
+        float bx = x + width;
+        if (pm.Busy == e.Id) bx = SmallButton(g, draw, bx, cy, Lang.T("settings.plugins.installing"), null, true);
+        else bx = SmallButton(g, draw, bx, cy, Lang.T("settings.plugins.install"), blocker == null && pm.Busy == null ? (Action)(() => ConfirmInstall(pm, e)) : null, true);
+        NameLine(g, draw, x, bx - S(8), y, e.Name, e.Version, true);
+        y += S(30);
+        y = Note(g, draw, x, width, y - S(4), About(e));
+        if (blocker != null) y = Note(g, draw, x, width, y - S(6), Lang.F("settings.plugins.needs", blocker), Warn);
+        return y;
+    }
+
+    static string About(PluginInfo i)
+    {
+        string by = i.Author == "" ? "" : Lang.F("settings.plugins.by", i.Author);
+        return i.Description == "" ? by : by == "" ? i.Description : i.Description + "  \u00B7  " + by;
+    }
+
+    // "Name  1.0.0", cut to fit before the buttons.
+    void NameLine(Graphics g, bool draw, float x, float right, float y, string name, string version, bool on)
+    {
+        if (!draw) return;
+        float vw = TextRenderer.MeasureText(version, fSmall).Width;
+        var nr = Rectangle.Round(new RectangleF(x, y, Math.Max(S(20), right - x - vw - S(6)), S(30)));
+        TextRenderer.DrawText(g, name, fBold, nr, on ? Ink : Dim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        float nw = Math.Min(nr.Width, TextRenderer.MeasureText(name, fBold).Width);
+        TextRenderer.DrawText(g, version, fSmall, Rectangle.Round(new RectangleF(x + nw + S(2), y + S(1), vw + S(4), S(30))), Dim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+    }
+
+    // A small button, right-aligned at `right`, vertically centred on cy; returns the space left of it.
+    float SmallButton(Graphics g, bool draw, float right, float cy, string label, Action click, bool accent)
+    {
+        float bw = TextRenderer.MeasureText(label, fSmall).Width + S(18);
+        var r = new RectangleF(right - bw, cy - S(12), bw, S(24));
+        if (draw)
+        {
+            using (var p = Round(r, S(6)))
+            {
+                Color fill = click == null ? Color.FromArgb(6, 255, 255, 255) : accent ? Color.FromArgb(Hover(r) ? 70 : 46, Acc) : Hover(r) ? Color.FromArgb(22, 255, 255, 255) : Raised;
+                using (var b = new SolidBrush(fill)) g.FillPath(b, p);
+                using (var pen = new Pen(accent && click != null ? Color.FromArgb(140, Acc) : Line)) g.DrawPath(pen, p);
+            }
+            Center(g, label, fSmall, click == null ? Dim : Ink, r);
+        }
+        if (click != null) Add(r, click, draw);
+        return r.Left - S(6);
+    }
+
+    float PluginOptions(Graphics g, bool draw, float x, float width, float y, Plugin p)
+    {
+        foreach (var st in new List<PluginSetting>(p.Settings))
+        {
+            var o = st; string cur = p.GetSetting(o.Key) ?? "";
+            if (o.Kind == 0) y = Toggle(g, draw, x, width, y, o.Title, cur == "1", () => p.SetSetting(o.Key, cur == "1" ? "0" : "1"));
+            else if (o.Kind == 1) y = Choice(g, draw, x, width, y, o.Title, o.Options, Array.IndexOf(o.Options, cur), i => p.SetSetting(o.Key, o.Options[i]));
+            else y = ValueRow(g, draw, x, width, y, o.Title, cur, () => w.ShowInput(this, o.Title, o.Title, cur, v => p.SetSetting(o.Key, v)));
+        }
+        foreach (var hk in new List<PluginHotkey>(p.Hotkeys))
+        {
+            var h = hk;
+            string v = h.Shortcut == "" ? Lang.T("settings.plugins.shortcut.off") : h.Failed ? Lang.F("settings.plugins.shortcut.busy", h.Shortcut) : h.Shortcut;
+            y = ValueRow(g, draw, x, width, y, h.Title, v, () => w.ShowInput(this, h.Title, Lang.T("settings.plugins.shortcut.prompt"), h.Shortcut, s =>
+            {
+                s = s.Trim(); uint a, b;
+                if (s == "" || PluginManager.ParseShortcut(s, out a, out b)) p.SetShortcut(h, s);
+            }));
+        }
+        return y + S(4);
+    }
+
+    // A name on the left and its value on the right; a click edits it.
+    float ValueRow(Graphics g, bool draw, float x, float width, float y, string label, string value, Action click)
+    {
+        var row = new RectangleF(x - S(4), y, width + S(8), S(30));
+        if (draw)
+        {
+            if (Hover(row)) using (var p = Round(row, S(6))) using (var b = new SolidBrush(Color.FromArgb(8, 255, 255, 255))) g.FillPath(b, p);
+            TextRenderer.DrawText(g, label, fText, Rectangle.Round(new RectangleF(x, y, width * 0.5f, S(30))), Ink,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            var vr = new RectangleF(x + width * 0.5f, y + S(3), width * 0.5f, S(24));
+            using (var p = Round(vr, S(6)))
+            {
+                using (var b = new SolidBrush(Raised)) g.FillPath(b, p);
+                using (var pen = new Pen(Line)) g.DrawPath(pen, p);
+            }
+            TextRenderer.DrawText(g, value == "" ? "\u2014" : value, fSmall, Rectangle.Round(new RectangleF(vr.X + S(8), vr.Y, vr.Width - S(16), vr.Height)), value == "" ? Dim : Ink,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        }
+        Add(row, click, draw);
+        return y + S(32);
+    }
+
+    void ConfirmInstall(PluginManager pm, PluginInfo e)
+    {
+        string text = Lang.F("settings.plugins.confirm", e.Name, e.Author == "" ? "?" : e.Author);
+        if (MessageBox.Show(this, text, Lang.T("settings.tab.plugins"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+            pm.Install(e);
+    }
+
+    void ConfirmRemove(PluginManager pm, Plugin p)
+    {
+        if (MessageBox.Show(this, Lang.F("settings.plugins.confirm.remove", p.Info.Name), Lang.T("settings.tab.plugins"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+        {
+            if (pluginOpen == p.Info.Id) pluginOpen = null;
+            pm.Remove(p);
+        }
+    }
+
+    void InstallFromFile()
+    {
+        var pm = w.Plugins; if (pm == null) return;
+        using (var dlg = new OpenFileDialog { Filter = Lang.T("settings.plugins.filter") + " (*.zip)|*.zip", Title = Lang.T("settings.plugins.fromfile").TrimEnd('\u2026', '.') })
+            if (dlg.ShowDialog(this) == DialogResult.OK) pm.InstallFile(dlg.FileName);
+    }
+
     // ------------------------------------------------------------------ pieces
     float Toggle(Graphics g, bool draw, float x, float width, float y, string label, bool on, Action click)
     {
@@ -426,10 +660,12 @@ sealed class SettingsWindow : Form
     }
 
 
-    float Note(Graphics g, bool draw, float x, float width, float y, string text)
+    float Note(Graphics g, bool draw, float x, float width, float y, string text) { return Note(g, draw, x, width, y, text, Dim); }
+
+    float Note(Graphics g, bool draw, float x, float width, float y, string text, Color c)
     {
         var sz = g.MeasureString(text, fSmall, (int)width);
-        if (draw) using (var b = new SolidBrush(Dim)) g.DrawString(text, fSmall, b, new RectangleF(x, y, width, sz.Height + 2));
+        if (draw) using (var b = new SolidBrush(c)) g.DrawString(text, fSmall, b, new RectangleF(x, y, width, sz.Height + 2));
         return y + sz.Height + S(12);
     }
 
