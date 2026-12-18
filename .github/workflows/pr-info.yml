@@ -1,0 +1,17 @@
+# Saves the pull request's number for the Labels workflow (which has the right to label it).
+# Runs with no rights at all, so it's safe for pull requests from forks.
+name: Pull request info
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions: {}
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.event.pull_request.number }}" > pr-number
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pr-number
+          path: pr-number
+          retention-days: 1
