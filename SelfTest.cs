@@ -238,6 +238,18 @@ sealed partial class WidgetForm
         ParseRelease(json, out t, out u, out z, out h, out n);
         log.Check(n == null, "no summary in older notes");
         log.Check(BalloonText(new string('x', 400), "Click to update now.").Length <= 255, "a long summary still fits a notification");
+        // the downloaded zip is checked against the SHA-256 from the notes; no checksum means no install
+        string tmpZip = Path.Combine(Path.GetTempPath(), "syswidget-selftest-" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            File.WriteAllBytes(tmpZip, new byte[] { 1, 2, 3 });
+            string good;
+            using (var hs = System.Security.Cryptography.SHA256.Create()) good = BitConverter.ToString(hs.ComputeHash(new byte[] { 1, 2, 3 })).Replace("-", "").ToLowerInvariant();
+            log.Check(ZipMatches(tmpZip, good), "update zip with the right SHA-256 is accepted");
+            log.Check(!ZipMatches(tmpZip, new string('0', 64)), "update zip with a wrong SHA-256 is refused");
+            log.Check(!ZipMatches(tmpZip, null), "update without a SHA-256 in the notes is refused");
+        }
+        finally { try { File.Delete(tmpZip); } catch { } }
         log.Line("");
     }
 

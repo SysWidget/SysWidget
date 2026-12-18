@@ -2544,10 +2544,7 @@ sealed partial class WidgetForm : Form
                     }
                 }
                 progress(0.9f, true); // downloaded: now checking, unpacking and installing
-                if (sha != null)
-                    using (var hash = System.Security.Cryptography.SHA256.Create())
-                    using (var st = File.OpenRead(zip))
-                        if (BitConverter.ToString(hash.ComputeHash(st)).Replace("-", "").ToLowerInvariant() != sha) throw new Exception(Lang.T("notify.update.badfile"));
+                if (!ZipMatches(zip, sha)) throw new Exception(Lang.T("notify.update.badfile"));
                 System.IO.Compression.ZipFile.ExtractToDirectory(zip, files);
                 string setup = Path.Combine(files, "SysWidget", "Setup.exe");
                 if (!File.Exists(setup) || !File.Exists(Path.Combine(files, "SysWidget", "SysWidget.exe"))) throw new FileNotFoundException("Setup.exe");
@@ -2571,6 +2568,15 @@ sealed partial class WidgetForm : Form
             }
             catch (Exception ex) { var msg = ex.Message; BeginInvoke((MethodInvoker)delegate { UpdateFailed(tag, page, msg); }); }
         });
+    }
+
+    // The downloaded zip must match the SHA-256 from the release notes; with no checksum nothing is installed.
+    internal static bool ZipMatches(string path, string sha)
+    {
+        if (string.IsNullOrEmpty(sha)) return false;
+        using (var hash = System.Security.Cryptography.SHA256.Create())
+        using (var st = File.OpenRead(path))
+            return BitConverter.ToString(hash.ComputeHash(st)).Replace("-", "").ToLowerInvariant() == sha;
     }
 
     void UpdateFailed(string tag, string page, string why)
