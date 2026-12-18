@@ -93,6 +93,44 @@ sealed partial class WidgetForm
             }
         }
         PluginShots(dir, save);
+        SettingsShot(dir);
+    }
+
+    // The website's picture of Settings > Plugins: Uptime installed with its options open, World clock available.
+    sealed class ShotUptime : IPlugin
+    {
+        public void Start(IPluginHost h)
+        {
+            h.SetStat("uptime", new Stat("UP", "3h 55m") { Text = "Since 17.12.2026 22:27", Color = "#4DD0E1" });
+            h.AddToggle("seconds", "Show seconds", false);
+            h.AddMenuItem("copy", "Copy uptime", () => { });
+            h.AddHotkey("started", "When Windows started", "Ctrl+Alt+U", () => { });
+        }
+        public void Stop() { }
+    }
+
+    void SettingsShot(string dir)
+    {
+        var saved = plugins; string err;
+        string root = Path.Combine(Path.GetTempPath(), "SysWidget-shots2-" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+        string up = "\"id\":\"uptime\",\"name\":\"Uptime\",\"version\":\"1.0.0\",\"description\":\"How long Windows has been running since it last started.\",\"author\":\"Dimokat\",\"type\":\"dll\",\"main\":\"Uptime.dll\"";
+        string wc = "\"id\":\"world-clock\",\"name\":\"World clock\",\"version\":\"1.0.0\",\"description\":\"The time in another city: pick it in the plugin's options.\",\"author\":\"Dimokat\",\"type\":\"exe\",\"main\":\"WorldClock.exe\"";
+        string dl = ",\"download\":{\"url\":\"https://example.com/x.zip\",\"sha256\":\"" + new string('a', 64) + "\"}";
+        try
+        {
+            plugins = new PluginManager(this, root);
+            var p = new Plugin(plugins, PluginInfo.Parse("{" + up + "}", out err), Path.Combine(root, "uptime"));
+            p.TestInstance = new ShotUptime(); plugins.Installed.Add(p); p.Start();
+            plugins.Catalog = PluginManager.ParseCatalog("{\"plugins\":[{" + up + dl + "},{" + wc + dl + "}]}", out err);
+            using (var sw = new SettingsWindow(this, 1f))
+            using (var icon = AppIcon(new Size(16, 16)))
+            {
+                sw.TestOpenPlugin("uptime"); sw.TestTabHeight(5);
+                using (var b = sw.TestFramed(icon)) b.Save(Path.Combine(dir, "settings.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            p.Stop();
+        }
+        finally { plugins = saved; Relayout(); try { Directory.Delete(root, true); } catch { } }
     }
 
     // Plugins: the panel with a plugin's stats, the row and its card, and Settings > Plugins.

@@ -167,6 +167,32 @@ sealed class SettingsWindow : Form
     // ------------------------------------------------------------------ layout (draw == false only measures)
     // For the self-test: show a tab (returns the window height) and draw it into a bitmap; the window stays hidden.
     internal int TestTabHeight(int t) { tab = t; colorKey = null; Reflow(); return ClientSize.Height; }
+    // For the website: the window with a title bar like Windows 11's, cut to what the Plugins tab shows.
+    internal Bitmap TestFramed(Icon icon)
+    {
+        int cap = S(31), w = ClientSize.Width + 2, h = Math.Min(ClientSize.Height, (int)Math.Ceiling(contentEnd) + S(18)) + cap + 2;
+        var b = new Bitmap(w, h);
+        using (var g = Graphics.FromImage(b))
+        {
+            g.Clear(Bg);
+            g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            if (icon != null) g.DrawIcon(icon, new Rectangle(S(9), (cap - S(16)) / 2 + 1, S(16), S(16)));
+            using (var tf = Lang.MakeFont(9f, false))
+                TextRenderer.DrawText(g, Text, tf, new Rectangle(S(32), 1, w - S(170), cap), Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            using (var gf = new Font("Segoe MDL2 Assets", 7.5f))
+            {
+                string[] glyphs = { "\uE921", "\uE922", "\uE8BB" };
+                for (int i = 0; i < 3; i++)
+                    TextRenderer.DrawText(g, glyphs[i], gf, new Rectangle(w - 1 - S(46) * (3 - i), 1, S(46), cap), i == 1 ? Color.FromArgb(90, Ink) : Ink,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            }
+            using (var p = new Pen(Line)) g.DrawRectangle(p, 0, 0, w - 1, h - 1);
+            using (var client = TestBitmap()) // TextRenderer ignores transforms: draw the client area on its own, then place it
+                g.DrawImage(client, new Rectangle(1, cap + 1, w - 2, h - cap - 2), new Rectangle(0, 0, w - 2, h - cap - 2), GraphicsUnit.Pixel);
+        }
+        return b;
+    }
+
     internal Bitmap TestBitmap()
     {
         var b = new Bitmap(ClientSize.Width, ClientSize.Height);
@@ -411,7 +437,7 @@ sealed class SettingsWindow : Form
 
     // ------------------------------------------------------------------ plugins (this tab scrolls; the window keeps its height)
     const int PluginsTab = 5;
-    float scroll, scrollMax, viewTop; bool scrolling;
+    float scroll, scrollMax, viewTop, contentEnd; bool scrolling;
     string pluginOpen; // the plugin whose options are open
     internal void TestOpenPlugin(string id) { pluginOpen = id; }
     static readonly Color Hot = Color.FromArgb(0xEF, 0x53, 0x50), Warn = Color.FromArgb(0xFF, 0xA7, 0x26);
@@ -433,6 +459,7 @@ sealed class SettingsWindow : Form
         float end;
         try { end = PluginsList(g, draw, x, width - S(4), y); }
         finally { scrolling = false; g.Restore(state); }
+        contentEnd = end;
         float view = ClientSize.Height - viewTop, content = end + S(16) - viewTop;
         scrollMax = Math.Max(0, content - view);
         if (scroll > scrollMax) scroll = scrollMax;
