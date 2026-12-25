@@ -94,6 +94,9 @@ namespace SysWidget.Plugins
         public double GraphMax;
         /// <summary>0..1 for a progress bar (NaN = no bar).</summary>
         public double Bar = double.NaN;
+        /// <summary>An optional built-in icon for the mini row and column: "mouse", "keyboard" or "headset"
+        /// (otherwise the plugin's icon.png, or a puzzle piece).</summary>
+        public string Icon;
 
         public Stat() { }
         public Stat(string label, string value) { Label = label; Value = value; }
@@ -536,7 +539,7 @@ sealed class ExePlugin
                     p.SetStat(key, new Stat
                     {
                         Label = Str(d, "label"), Value = Str(d, "value"), Value2 = Str(d, "value2"), Text = Str(d, "text"), Color = Str(d, "color"),
-                        Graph = Num(d, "graph", double.NaN), GraphMax = Num(d, "graphMax", 0), Bar = Num(d, "bar", double.NaN)
+                        Graph = Num(d, "graph", double.NaN), GraphMax = Num(d, "graphMax", 0), Bar = Num(d, "bar", double.NaN), Icon = Str(d, "icon")
                     });
                     break;
                 case "removeStat": p.RemoveStat(key); break;
@@ -1160,6 +1163,7 @@ sealed partial class WidgetForm
     void PluginIcon(Graphics g, string id, float cx, float cy, float sz, Color c)
     {
         var ps = PluginStatOf(id);
+        if (ps != null && (ps.S.Icon == "mouse" || ps.S.Icon == "keyboard" || ps.S.Icon == "headset")) { DeviceIcon(g, ps.S.Icon, cx, cy, sz, c); return; }
         if (ps != null && ps.Owner.Icon != null)
         {
             var mode = g.InterpolationMode; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -1173,6 +1177,37 @@ sealed partial class WidgetForm
             using (var rp = Round(new RectangleF(cx - h - k * 0.4f, cy - h + k * 0.4f, 2 * h, 2 * h), 1.5f * s)) g.DrawPath(p, rp);
             g.DrawEllipse(p, cx - k * 0.4f - k, cy - h + k * 0.4f - 2 * k, 2 * k, 2 * k);   // knob on top
             g.DrawEllipse(p, cx + h - k * 0.4f - k * 0.2f, cy + k * 0.4f - k, 2 * k, 2 * k); // knob on the right
+        }
+    }
+
+    // Built-in line icons a plugin can ask for with Stat.Icon.
+    void DeviceIcon(Graphics g, string kind, float cx, float cy, float sz, Color c)
+    {
+        float u = sz / 2;
+        using (var p = new Pen(c, Math.Max(1f, 1.3f * s)) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var b = new SolidBrush(c))
+        {
+            if (kind == "mouse")
+            {
+                using (var rp = Round(new RectangleF(cx - u * 0.52f, cy - u * 0.9f, u * 1.04f, u * 1.8f), u * 0.5f)) g.DrawPath(p, rp);
+                g.DrawLine(p, cx, cy - u * 0.9f, cx, cy - u * 0.1f);
+                g.DrawLine(p, cx - u * 0.52f, cy - u * 0.1f, cx + u * 0.52f, cy - u * 0.1f);
+            }
+            else if (kind == "keyboard")
+            {
+                float w = u * 0.98f, h = u * 0.6f;
+                using (var rp = Round(new RectangleF(cx - w, cy - h, 2 * w, 2 * h), 2 * s)) g.DrawPath(p, rp);
+                for (int i = -2; i <= 2; i++) g.FillRectangle(b, cx + i * w * 0.36f - 1.1f * s, cy - h * 0.5f, 2.2f * s, 2.2f * s);
+                for (int i = -1; i <= 1; i++) g.FillRectangle(b, cx + i * w * 0.36f - 1.1f * s, cy - h * 0.05f, 2.2f * s, 2.2f * s);
+                g.DrawLine(p, cx - w * 0.45f, cy + h * 0.5f, cx + w * 0.45f, cy + h * 0.5f);
+            }
+            else // headset: a band over two ear cups
+            {
+                float r = u * 0.78f;
+                g.DrawArc(p, cx - r, cy - u * 0.85f, 2 * r, 2 * r * 1.1f, 180, 180);
+                using (var l = Round(new RectangleF(cx - r - u * 0.17f, cy - u * 0.05f, u * 0.38f, u * 0.8f), 1.5f * s)) g.FillPath(b, l);
+                using (var rr = Round(new RectangleF(cx + r - u * 0.21f, cy - u * 0.05f, u * 0.38f, u * 0.8f), 1.5f * s)) g.FillPath(b, rr);
+            }
         }
     }
 
