@@ -103,10 +103,12 @@ sealed class SettingsWindow : Form
             if (tallest == 0)
             {
                 int keep = tab; string keepKey = colorKey;
-                for (int i = 0; i < PluginsTab; i++) { tab = i; colorKey = null; tallest = Math.Max(tallest, (int)Math.Ceiling(Build(g, false))); }
+                for (int i = 2; i < PluginsTab; i++) { tab = i; colorKey = null; tallest = Math.Max(tallest, (int)Math.Ceiling(Build(g, false))); }
+                int basis = Math.Max(tallest, S(560)); // Sections and Mini mode grow with the plugins installed: they scroll instead of stretching the window
+                for (int i = 0; i < 2; i++) { tab = i; colorKey = null; tallest = Math.Max(tallest, Math.Min(basis, (int)Math.Ceiling(Build(g, false)))); }
                 tab = keep; colorKey = keepKey;
             }
-            if (tab != PluginsTab) tallest = Math.Max(tallest, (int)Math.Ceiling(Build(g, false)));
+            if (tab >= 2 && tab != PluginsTab) tallest = Math.Max(tallest, (int)Math.Ceiling(Build(g, false)));
             else Build(g, false); // measures how far the list scrolls
             int max = Screen.FromControl(this).WorkingArea.Height - (Height - ClientSize.Height);
             int h = Math.Min(tallest, Math.Max(S(200), max));
@@ -152,7 +154,7 @@ sealed class SettingsWindow : Form
     bool Hover(RectangleF r)
     {
         var p = PointToClient(Cursor.Position);
-        if (scrolling) { if (p.Y < viewTop) return false; p.Y += (int)Math.Round(scroll); }
+        if (scrolling && p.Y < viewTop) return false; // scrolled content is laid out at its on-screen position
         return r.Contains(p);
     }
 
@@ -160,7 +162,7 @@ sealed class SettingsWindow : Form
     void Add(RectangleF r, Action a, bool draw)
     {
         if (!draw) return;
-        if (scrolling) { r.Y -= scroll; r.Intersect(new RectangleF(0, viewTop, ClientSize.Width, ClientSize.Height - viewTop)); if (r.IsEmpty) return; }
+        if (scrolling) { r.Intersect(new RectangleF(0, viewTop, ClientSize.Width, ClientSize.Height - viewTop)); if (r.IsEmpty) return; }
         hits.Add(new Hit { R = r, Click = a });
     }
 
@@ -205,11 +207,9 @@ sealed class SettingsWindow : Form
         { g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit; Build(g, true); }
     }
 
-    float Build(Graphics g, bool draw)
+    // The tab buttons. hits: false when repainting over text that spilled out of the scrolled area.
+    void TabStrip(Graphics g, bool draw, bool hits, float x, float y, float width)
     {
-        if (draw) hits.Clear();
-        float x = S(18), width = ClientSize.Width - 2 * x, y = S(14);
-
         // tabs: a segmented control
         var bar = new RectangleF(x, y, width, S(32));
         if (draw) using (var p = Round(bar, S(8))) using (var b = new SolidBrush(Raised)) g.FillPath(b, p);
@@ -225,14 +225,22 @@ sealed class SettingsWindow : Form
             }
             Add(r, () =>
             {
-                tab = t; colorKey = null;
-                if (t == PluginsTab) { scroll = 0; var pm = w.Plugins; if (pm != null && pm.Catalog == null && !pm.CatalogLoading) pm.FetchCatalog(); }
-            }, draw);
+                tab = t; colorKey = null; scroll = 0;
+                if (t == PluginsTab) { var pm = w.Plugins; if (pm != null && pm.Catalog == null && !pm.CatalogLoading) pm.FetchCatalog(); }
+            }, draw && hits);
         }
+    }
+
+    float Build(Graphics g, bool draw)
+    {
+        if (draw) hits.Clear();
+        float x = S(18), width = ClientSize.Width - 2 * x, y = S(14);
+
+        TabStrip(g, draw, true, x, y, width);
         y += S(32) + S(16);
 
-        if (tab == 0) y = SectionsTab(g, draw, x, width, y);
-        else if (tab == 1) y = MiniTab(g, draw, x, width, y);
+        if (tab == 0) y = ScrollArea(g, draw, x, width, y, (sx, sw, sy) => SectionsTab(g, draw, sx, sw, sy), false);
+        else if (tab == 1) y = ScrollArea(g, draw, x, width, y, (sx, sw, sy) => MiniTab(g, draw, sx, sw, sy), false);
         else if (tab == 2) y = AppearanceTab(g, draw, x, width, y);
         else if (tab == 3) y = GeneralTab(g, draw, x, width, y);
         else if (tab == 4) y = AlertsTab(g, draw, x, width, y);
@@ -445,20 +453,28 @@ sealed class SettingsWindow : Form
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
-        if (tab != PluginsTab || scrollMax <= 0) return;
+        if (scrollMax <= 0) return;
         scroll = Math.Max(0, Math.Min(scrollMax, scroll - e.Delta / 120f * S(48)));
         hoverHit = -2; Invalidate();
     }
 
     float PluginsArea(Graphics g, bool draw, float x, float width, float y)
     {
+        return ScrollArea(g, draw, x, width, y, (sx, sw, sy) => PluginsList(g, draw, sx, sw - S(4), sy), true);
+    }
+
+    // Content below the tab strip that scrolls when the window is shorter than it. 'excluded': the content doesn't count towards the window's height.
+    float ScrollArea(Graphics g, bool draw, float x, float width, float y, Func<float, float, float, float> list, bool excluded)
+    {
         viewTop = y - S(8);
         var state = g.Save();
-        if (draw) { g.SetClip(new RectangleF(0, viewTop, ClientSize.Width, ClientSize.Height - viewTop)); g.TranslateTransform(0, -scroll); }
+        if (draw) g.SetClip(new RectangleF(0, viewTop, ClientSize.Width, ClientSize.Height - viewTop)); // no transform: TextRenderer would ignore it, so the content is laid out shifted instead
+        float shift = draw ? scroll : 0;
         scrolling = true;
         float end;
-        try { end = PluginsList(g, draw, x, width - S(4), y); }
+        try { end = list(x, width, y - shift) + shift; }
         finally { scrolling = false; g.Restore(state); }
+        if (draw) { using (var bb = new SolidBrush(Bg)) g.FillRectangle(bb, 0, 0, ClientSize.Width, viewTop); TabStrip(g, true, false, S(18), S(14), ClientSize.Width - 2 * S(18)); } // TextRenderer ignores the clip: cover text that spilled above
         contentEnd = end;
         float view = ClientSize.Height - viewTop, content = end + S(16) - viewTop;
         scrollMax = Math.Max(0, content - view);
@@ -468,7 +484,7 @@ sealed class SettingsWindow : Form
             float th = Math.Max(S(24), view * view / content), ty = viewTop + (view - th) * (scroll / scrollMax);
             using (var p = Round(new RectangleF(ClientSize.Width - S(7), ty + S(3), S(3), th - S(6)), S(1.5f))) using (var b = new SolidBrush(Color.FromArgb(70, Ink))) g.FillPath(b, p);
         }
-        return y; // not part of the window's height
+        return excluded ? y : end;
     }
 
     float PluginsList(Graphics g, bool draw, float x, float width, float y)
