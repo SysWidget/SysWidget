@@ -78,7 +78,7 @@ menu.bg.dark = Întunecat
 menu.bg.accent = Culoarea de accent Windows
 menu.bg.light = Luminos
 menu.more = Mai multe opțiuni…
-menu.tips = Cum se folosește…
+menu.tips = Ghid de utilizare…
 menu.updates = Caută actualizări
 menu.taskmgr = Manager de activități
 menu.about = SysWidget v{0}  ·  de {1}
@@ -213,7 +213,7 @@ color.up = Încărcare
 button.ok = OK
 
 # ---- How to use
-tips.title = Cum se folosește SysWidget
+tips.title = Ghid de utilizare SysWidget
 tip.drag.k = Tragere
 tip.drag = Mută widgetul. Se lipește de marginile ecranului.
 tip.dbl.k = Dublu clic
