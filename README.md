@@ -13,6 +13,10 @@ A tiny, native system-monitor widget for Windows. One small exe, no runtimes to 
   <img src="docs/widget-accent.png" width="230" alt="The same widget using the Windows accent color as its background">
 </p>
 
+Or flat in the taskbar, next to the tray (**taskbar mode**):
+
+<p align="center"><img src="docs/taskbar.png" width="900" alt="Taskbar mode: the stats in the Windows taskbar, next to the tray"></p>
+
 ## Install
 
 1. Download **SysWidget-vX.Y.Z.zip** from the [latest release](https://github.com/SysWidget/SysWidget/releases/latest).
@@ -29,24 +33,26 @@ Requires Windows 10 or 11 (uses the .NET Framework that ships with Windows). Eve
 |---|---|
 | Drag | Move it. It snaps to screen edges and docks to them. |
 | Double-click | Open Task Manager |
-| Right-click | Menu: Hide widget, Mini mode, Always on top, Lock position, Mouse over the widget, Position, Show, Settings, How to use |
+| Right-click | Menu: Hide widget, Mini mode, icons for Always on top, Lock position and Taskbar mode, Mouse over the widget, Position (a tiny screen with nine spots), Show, Task Manager, and icons for Settings, How to use, Support and Exit |
 | Point at CPU or RAM | A small list of the apps using the most CPU or memory |
 | Ctrl + mouse | Interact with it while it lets clicks through or hides under the cursor (*Mouse over the widget* in the menu). With *Hide under cursor*, the widget fades away while the mouse is over it and clicks go to whatever is underneath; holding Ctrl brings it back. |
 | Ctrl + Alt + W / Ctrl + Alt + M | Hide or show the widget / switch mini mode, from any app (can be turned off in Settings) |
 | Tray icon | Left-click hides/shows the widget, right-click opens the same menu, hover shows a quick summary |
 
 - **Mini mode** turns it into a single line of stats. By default it's an *island*: point at a stat and it grows into a card with more (graphs, the busiest apps, album art with play/pause and skip buttons), then shrinks back when the mouse leaves. It also opens for a few seconds when the song changes. With click-through on, hold Ctrl to use it. *Settings → Mini mode* can switch it to the classic strip. Docked to the left or right edge of the screen, mini mode becomes a column of small tiles (and the island's cards slide out sideways); this can also be fixed to a row or a column there.
+- **Taskbar mode** (the third icon in the menu's top row) puts the stats in the taskbar's free space next to the tray, as a flat strip in the taskbar's own color (dark, light or accent). Point at a stat and its card opens above it, as in mini mode. It reads where the taskbar buttons are and stays clear of them; if there is no room, it hides. Click the icon again to move it to another monitor's taskbar, and once more to turn it off and put the widget back where it was. It is built for the usual taskbar at the bottom of the screen. Centered or right-aligned buttons and a taskbar on the side or the top are handled too, but so far only tested in simulated layouts, not on real setups: please open an issue if it misbehaves for you.
 - **Hide widget** (or a left-click on the tray icon) tucks it away while it keeps running in the tray. Starting SysWidget again brings it back.
 - **Show** turns individual sections on and off. Hidden sections aren't polled at all. **Ping** and **Now playing** start off; turn them on here.
 - **Settings** has everything else, and changes apply as you make them:
   - *Sections* and *Mini mode*: order, colors and what each section shows (temperature, memory, power, graph...).
-  - *Appearance*: normal or compact layout, a dark, Windows accent color or light background, filled / line / bar graphs, size, opacity, language.
+  - *Appearance*: normal or compact layout, a dark, Windows accent color or light background, filled / line / bar graphs, size, opacity, language, and **Animations** (All, Basic or None, see below).
   - *General*: Start with Windows, update checks, keyboard shortcuts, what to do when a fullscreen game or video is in front (nothing, switch to mini, hide), update interval, graph length, °C or °F, network speed in MB/s or Mb/s, the ping server, and exporting or importing your settings.
   - *Alerts*: a Windows notification when the CPU or GPU stays too hot, RAM too full or a drive nearly full.
   - *Plugins*: add-ons that bring more stats, menu actions and shortcuts (see [Plugins](#plugins) below).
 - **Now playing** shows what's playing in Spotify, a browser or any other player, with previous / play-pause / next buttons.
 - While a window or a fullscreen app covers the widget, it stops drawing (it keeps measuring), so it costs even less.
 - It checks this repo's releases for updates (about once every 6 hours) and shows a small yellow dot plus an *Update to vX.Y.Z now* menu item when there is one. One click downloads the release, checks it against the SHA-256 in the release notes, installs it with your current choices and restarts SysWidget; your settings stay. You can turn update checks off in Settings.
+- **Animations.** Move the widget to another place (or drag it) and, with *Animations: All*, it pulls into a drop, slips across the screen and settles like jelly; resizing springs and wobbles a little. *Basic* keeps soft glides and fades, *None* switches off all motion. Animations run at your monitor's refresh rate and nothing runs while the widget is at rest. Windows' own *Animation effects* switch wins over the setting. You can try it on the [homepage](https://syswidget.github.io/#motion).
 - **How to use** in the menu shows all of this on one page. It also opens once on first start.
 
 <p align="center">
