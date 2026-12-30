@@ -1210,7 +1210,7 @@ sealed partial class WidgetForm : Form
         if (mini)
         {
             float mh;
-            if (Vert) { mh = MiniLayoutV(g, true); if (updProgress >= 0) { Bar(g, 8 * s, mh - 2 * s, W - 16 * s, 3 * s, updProgress, UpdateColor); mh += 6 * s; } return mh; }
+            if (Vert || CompactNow) { mh = MiniLayoutV(g, true); if (updProgress >= 0) { Bar(g, 8 * s, mh - 2 * s, W - 16 * s, 3 * s, updProgress, UpdateColor); mh += 6 * s; } return mh; }
             MiniLayout(g, true); mh = pad * 1.2f + 17 * s;
             if (updProgress >= 0) { Bar(g, pad * 0.9f, mh - 1 * s, W - 1.8f * pad, 3 * s, updProgress, UpdateColor); mh += 5 * s; }
             return mh;
@@ -1341,6 +1341,7 @@ sealed partial class WidgetForm : Form
     int MiniWidth()
     {
         if (Vert) return MiniColumnWidth();
+        if (CompactNow) using (var cb = new Bitmap(1, 1)) using (var cg = Graphics.FromImage(cb)) { colW = 0; MiniLayoutV(cg, false); return (int)Math.Ceiling(Math.Max(46 * s, cmpW)); }
         using (var b = new Bitmap(1, 1)) using (var g = Graphics.FromImage(b)) return (int)Math.Ceiling(MiniLayout(g, false) + pad * 0.9f) + benchMiniExtra;
     }
 
@@ -1832,7 +1833,7 @@ sealed partial class WidgetForm : Form
 
     // Shown right now: turned on, and for FPS set to "only in games", a game (any fullscreen app) is in front.
     bool gameNow;
-    bool ShownNow(string id, bool inMini) { return IsShown(id, inMini) && !(id == "fps" && !gameNow && Opt("fps", "games")); }
+    bool ShownNow(string id, bool inMini) { return IsShown(id, inMini) && !(inMini && tbMode && tbSkip.Contains(id)) && !(id == "fps" && !gameNow && Opt("fps", "games")); }
 
     internal bool IsShown(string id, bool inMini) { return !(inMini ? hiddenMini : hiddenFull).Contains(id); }
 
@@ -2969,6 +2970,7 @@ sealed partial class WidgetForm : Form
                 else if (k == "rtss") rtss = v == "1";
                 else if (k == "taskbar") tbMode = v == "1" && !selfTesting;
                 else if (k == "tbscreen") tbScreen = v;
+            else if (k == "tbside") tbLeft = v == "left";
                 else if (k == "pluginsoff") pluginsOff = Split(v);
                 else if (k == "version") lastVersion = v;
                 else if (k == "notes") doneNotes = v.Replace("\\n", "\n");
@@ -3019,7 +3021,7 @@ sealed partial class WidgetForm : Form
                 "fullscreen=" + (fsMode == 1 ? "mini" : fsMode == 2 ? "hide" : "off"), "hotkeys=" + (hotkeys ? "1" : "0"), "hoverapps=" + (hoverApps ? "1" : "0"),
                 "alerts=" + AlertsText(), "known=" + string.Join(",", known), "tips=" + (tipsSeen ? "1" : "0"),
                 "ministyle=" + (islandStyle ? "island" : "classic"), "islandpop=" + (islandPop ? "1" : "0"),
-                "minidir=" + (miniDir == 1 ? "row" : miniDir == 2 ? "column" : "auto"), "minivert=" + (miniVert ? "1" : "0"), "rtss=" + (rtss ? "1" : "0"), "taskbar=" + (tbMode ? "1" : "0"), "tbscreen=" + tbScreen, "pluginsoff=" + string.Join(",", plugins != null ? new List<string>(plugins.Disabled) : pluginsOff), "version=" + VersionText,
+                "minidir=" + (miniDir == 1 ? "row" : miniDir == 2 ? "column" : "auto"), "minivert=" + (miniVert ? "1" : "0"), "rtss=" + (rtss ? "1" : "0"), "taskbar=" + (tbMode ? "1" : "0"), "tbscreen=" + tbScreen, "tbside=" + (tbLeft ? "left" : "bar"), "pluginsoff=" + string.Join(",", plugins != null ? new List<string>(plugins.Disabled) : pluginsOff), "version=" + VersionText,
                 "notes=" + (doneNotes ?? "").Replace("\r", "").Replace("\n", "\\n") });
         }
         catch { }

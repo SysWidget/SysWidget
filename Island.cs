@@ -542,6 +542,7 @@ sealed partial class WidgetForm
     // ---- the column: mini mode stood on its side. Each stat is a small centred tile: an icon in the section's
     // colour (instead of its name, which is often what's widest), the value, and an optional second value.
     float colW; // measured width of the column's contents
+    float cmpX, cmpW; // the taskbar's compact strip: where the next cell goes, and the width in all
 
     int MiniColumnWidth()
     {
@@ -551,13 +552,13 @@ sealed partial class WidgetForm
 
     float MiniLayoutV(Graphics g, bool draw)
     {
-        float y = 9 * s; bool any = false;
+        bool cmp = CompactNow; float y = cmp ? 4 * s : 9 * s; bool any = false; cmpX = pad * 0.9f;
         string tTemp = fahrenheit ? "212\u00B0F" : "100\u00B0C";
         foreach (var id in Sections())
         {
             if (!ShownNow(id, true)) continue;
             Color c = Shade(ColorOf(id));
-            float y0 = y;
+            float y0 = y, cx0 = cmpX;
             switch (id)
             {
                 case "cpu":
@@ -586,6 +587,7 @@ sealed partial class WidgetForm
                     break;
                 case "media":
                 {
+                    if (cmp) { Tile(g, draw, ref y, ref any, "media", null, c, NowPlaying.Has ? NowPlaying.Title : Lang.T("media.none"), NowPlaying.Has ? brValue : brDim, null, null, null, null); break; }
                     // The song title gets as many letters as the column has room for; it never widens it.
                     float w = W - 12 * s;
                     Tile(g, draw, ref y, ref any, "media", null, c, null, null, null, null, null, null);
@@ -611,8 +613,10 @@ sealed partial class WidgetForm
                     break;
                 }
             }
-            if (y > y0) sectionRects[id] = new RectangleF(0, y0 - 4 * s, W, y - y0);
+            if (cmp) { if (cmpX > cx0) sectionRects[id] = new RectangleF(cx0 - 6 * s, 0, cmpX - cx0, H); }
+            else if (y > y0) sectionRects[id] = new RectangleF(0, y0 - 4 * s, W, y - y0);
         }
+        if (cmp) { cmpW = cmpX - (any ? 14 * s : 0) + pad * 0.9f; return 40 * s; }
         return y - (any ? 8 * s : 0) + 9 * s;
     }
 
@@ -627,6 +631,21 @@ sealed partial class WidgetForm
     void Tile(Graphics g, bool draw, ref float y, ref bool any, string icon, string tag, Color accent, string v1, Brush b1, string t1, string v2, Brush b2, string t2)
     {
         any = true;
+        if (CompactNow) // a cell in the taskbar's strip: icon over value, side by side; the second value has no room
+        {
+            float zi = 13 * s, zt = tag != null ? g.MeasureString(tag, fLabel, PointF.Empty, sf).Width + 3 * s : 0;
+            float zv = t1 != null ? g.MeasureString(t1, fValue, PointF.Empty, sf).Width : v1 != null ? Math.Min(90 * s, g.MeasureString(v1, fValue, PointF.Empty, sf).Width) : 0;
+            float cw = Math.Max(zi + zt, zv);
+            if (draw)
+            {
+                float zx = cmpX + (cw - zi - zt) / 2;
+                TileIcon(g, icon, zx + zi / 2, y + 7 * s, zi, accent);
+                if (tag != null) Txt(g, tag, fLabel, brLabel, zx + zi + 3 * s, y + 0.5f * s, sf);
+                if (v1 != null) { string fv = Fit(g, v1, fValue, cw + 2 * s); Txt(g, fv, fValue, b1, cmpX + (cw - g.MeasureString(fv, fValue, PointF.Empty, sf).Width) / 2, y + 16 * s, sf); }
+            }
+            cmpX += cw + 14 * s;
+            return;
+        }
         float isz = 13 * s, tw = tag != null ? g.MeasureString(tag, fLabel, PointF.Empty, sf).Width + 3 * s : 0;
         colW = Math.Max(colW, isz + tw);
         if (draw)
@@ -761,7 +780,7 @@ sealed partial class WidgetForm
         {
             RectangleF hr = IslandVert
                 ? new RectangleF(strip.X + 4 * s, strip.Y + islandSeg.Y + 1 * s, strip.Width - 8 * s, islandSeg.Height - 2 * s)
-                : tbMode ? new RectangleF(strip.X + islandSeg.X - 5 * s, strip.Y - 7 * s, islandSeg.Width + 2 * s, strip.Height + 14 * s) // like a taskbar button's highlight
+                : tbMode ? new RectangleF(strip.X + islandSeg.X - 5 * s, strip.Y - (CompactNow ? 3 : 7) * s, islandSeg.Width + 2 * s, strip.Height + (CompactNow ? 6 : 14) * s) // like a taskbar button's highlight
                 : new RectangleF(strip.X + islandSeg.X - 2 * s, strip.Y + 4 * s, islandSeg.Width - 3 * s, strip.Height - 8 * s);
             using (var hp = Round(hr, IslandVert || tbMode ? Math.Min(8 * s, hr.Height / 2) : hr.Height / 2))
             using (var b = new SolidBrush(InkA(tbMode ? (lightBg ? 24 : 30) : lightBg ? 14 : 20))) g.FillPath(b, hp);
@@ -769,7 +788,7 @@ sealed partial class WidgetForm
         var state = g.Save();
         g.TranslateTransform(strip.X, strip.Y);
         sectionRects.Clear();
-        if (Vert) MiniLayoutV(g, true); else MiniLayout(g, true);
+        if (Vert || CompactNow) MiniLayoutV(g, true); else MiniLayout(g, true);
         g.Restore(state);
         RectangleF seg;
         islandSeg = islandId != null && sectionRects.TryGetValue(islandId, out seg) ? seg : RectangleF.Empty;

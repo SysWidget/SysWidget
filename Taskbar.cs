@@ -20,6 +20,7 @@ sealed partial class WidgetForm
 {
     bool tbMode, tbAway, tbVert;                 // on; its taskbar is hidden (auto-hide, restarting); the taskbar is on a side
     int tbEdge = 3;                              // the edge the taskbar is on: 0 left, 1 top, 2 right, 3 bottom
+    bool tbLeft, tbScanFailed; int tbSuppressed;                // tbLeft: the strip goes at the left end of the taskbar (icons centred) instead of by the tray
     string tbScreen = "";                        // the monitor whose taskbar it sits on ("" = the main one)
     int tbPreX = int.MinValue, tbPreY = int.MinValue; // where the widget was before, kept in the settings for the way back
     Point tbSpot = new Point(int.MinValue, 0);
@@ -87,7 +88,7 @@ sealed partial class WidgetForm
         {
             List<Rectangle> list = null;
             try { list = TbIconScanner.Read(bar, this); } catch { }
-            try { BeginInvoke((MethodInvoker)delegate { tbScanning = false; tbIcons = list; tbIconsBar = bar; if (tbMode) TbTick(); }); } catch { tbScanning = false; }
+            try { BeginInvoke((MethodInvoker)delegate { tbScanning = false; bool none = list == null || list.Count == 0; if (TbKeepOld(tbIconsBar == bar ? tbIcons : null, list, ref tbSuppressed)) TbWantScan(); /* a menu or flyout on the taskbar hides its buttons from UI Automation for a moment: keep the last good list and look again */ else { tbIcons = list; tbIconsBar = bar; tbScanFailed = none; } if (tbMode) TbTick(); }); } catch { tbScanning = false; }
         });
     }
 
@@ -97,9 +98,10 @@ sealed partial class WidgetForm
         public static List<Rectangle> Read(IntPtr bar, WidgetForm owner)
         {
             var el = System.Windows.Automation.AutomationElement.FromHandle(bar);
+            var ct = System.Windows.Automation.AutomationElement.ControlTypeProperty;
             var cond = new System.Windows.Automation.OrCondition(
-                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Button),
-                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.SplitButton));
+                new System.Windows.Automation.PropertyCondition(ct, System.Windows.Automation.ControlType.Button),
+                new System.Windows.Automation.PropertyCondition(ct, System.Windows.Automation.ControlType.SplitButton)); // buttons only: a taskbar menu's items must not pass for icons
             var cr = new System.Windows.Automation.CacheRequest();
             cr.Add(System.Windows.Automation.AutomationElement.BoundingRectangleProperty);
             cr.TreeScope = System.Windows.Automation.TreeScope.Element;
@@ -135,13 +137,13 @@ sealed partial class WidgetForm
     // side): `busy` are the stretches taken by buttons and the tray. The strip goes in the free stretch nearest the tray
     // that is long enough, flush against the tray side of it; icons on the left, in the middle, on the right, or the
     // whole bar mirrored (a right-to-left language) all come out of the same rule. No stretch long enough: -1 (hide).
-    internal static int TbPickGap(int barA, int barB, List<int[]> busy, int trayA, int trayB, int len, int margin)
+    internal static int TbPickGap(int barA, int barB, List<int[]> busy, int trayA, int trayB, int len, int margin, bool left = false)
     {
         var iv = new List<int[]>();
         foreach (var b in busy) { int a = Math.Max(barA, b[0] - margin), e = Math.Min(barB, b[1] + margin); if (e > a) iv.Add(new[] { a, e }); }
         iv.Sort((p, q) => p[0].CompareTo(q[0]));
         int cursor = barA, best = -1; double bestDist = double.MaxValue;
-        double tray = trayB > trayA ? (trayA + trayB) / 2.0 : barB;
+        double tray = left ? barA - 100000.0 : trayB > trayA ? (trayA + trayB) / 2.0 : barB; // `left`: the free stretch nearest the start of the bar, flush against its start
         for (int i = 0; i <= iv.Count; i++)
         {
             int gA = cursor, gB = i < iv.Count ? iv[i][0] : barB;
@@ -152,6 +154,57 @@ sealed partial class WidgetForm
             if (d < bestDist) { bestDist = d; best = pos; }
         }
         return best;
+    }
+
+    // ---- fitting. Nothing for the user to press: the full strip goes where it fits (by the tray, or at the left end);
+    // where it fits nowhere the same stats become small cells (icon over value); where even those don't fit, the last
+    // stats are left out until they do. The choice of stats in the settings is never touched. Decided from the icons'
+    // positions, so it follows apps being opened and closed.
+    bool tbCompact; readonly HashSet<string> tbSkip = new HashSet<string>(); int tbChooseKey, tbChooseAt;
+    internal bool CompactNow { get { return tbMode && tbCompact && !tbVert; } }
+
+    int TbKey(TbInfo t)
+    {
+        int h = t.Tray.X * 31 + t.Tray.Width * 7 + t.Bar.Width + (tbLeft ? 1 : 0) + (tbScanFailed ? 3 : 0);
+        if (tbIcons != null) foreach (var r in tbIcons) h = h * 31 + r.Left * 7 + r.Right;
+        return h;
+    }
+
+    bool TbChoose(TbInfo t)
+    {
+        if (t.Vertical || tbIcons == null || tbIconsBar != t.Hwnd || tbScanFailed) return false;
+        float k = t.Bar.Height / 48f; if (k < 0.5f) k = 1f;
+        int margin = (int)Math.Round(8 * k), trayA = 0, trayB = 0;
+        var busy = new List<int[]>();
+        if (t.Tray.Width > 0) { trayA = t.Tray.Left; trayB = t.Tray.Right; busy.Add(new[] { trayA, trayB }); }
+        else busy.Add(new[] { t.Bar.Right - (int)Math.Round(130 * k), t.Bar.Right });
+        foreach (var r in tbIcons) if (r.IntersectsWith(t.Bar) && !(t.Tray.Width > 0 && t.Tray.Contains(r))) busy.Add(new[] { r.Left, r.Right });
+        Func<bool> fits = () => TbPickGap(t.Bar.Left, t.Bar.Right, busy, trayA, trayB, MiniWidth(), margin, tbLeft) >= 0;
+        bool oc = tbCompact; var os = new HashSet<string>(tbSkip);
+        tbSkip.Clear(); tbCompact = false;
+        bool ok = fits();
+        if (!ok)
+        {
+            tbCompact = true; ok = fits();
+            if (!ok)
+            {
+                var shown = new List<string>(); foreach (var id in Sections()) if (ShownNow(id, true)) shown.Add(id);
+                for (int i = shown.Count - 1; i > 0 && !ok; i--) { tbSkip.Add(shown[i]); ok = fits(); }
+            }
+        }
+        if (!ok) { tbCompact = false; tbSkip.Clear(); } // nothing fits: the strip hides
+        return oc != tbCompact || !tbSkip.SetEquals(os);
+    }
+
+    // A reading that is empty, or much shorter than the last good one, is what a taskbar menu or flyout causes while it
+    // is open (UI Automation then shows the menu's items and no buttons): the last good list stays and the taskbar is
+    // read again. A shortfall that lasts (several readings) is taken as real.
+    internal static bool TbKeepOld(List<Rectangle> prev, List<Rectangle> next, ref int suppressed)
+    {
+        bool none = next == null || next.Count == 0, good = prev != null && prev.Count > 0;
+        bool shrunk = !none && good && prev.Count >= 4 && next.Count * 2 < prev.Count && suppressed < 4;
+        if (shrunk) suppressed++; else suppressed = 0;
+        return (none && good) || shrunk;
     }
 
     // Puts the widget in its place (also after every layout change). False: there is no taskbar to sit on.
@@ -189,7 +242,7 @@ sealed partial class WidgetForm
         if (tbIcons != null && tbIconsBar == t.Hwnd) foreach (var r in tbIcons) if (r.IntersectsWith(t.Bar) && !(t.Tray.Width > 0 && t.Tray.Contains(r))) busy.Add(span(r));
         int len = t.Vertical ? H : W;
         int a = t.Vertical ? t.Bar.Top : t.Bar.Left, b = t.Vertical ? t.Bar.Bottom : t.Bar.Right;
-        int pos = TbPickGap(a, b, busy, trayA, trayB, len, margin);
+        int pos = tbScanFailed && tbIconsBar == t.Hwnd ? -1 : TbPickGap(a, b, busy, trayA, trayB, len, margin, tbLeft); // icons unreadable: hide rather than guess and cover one
         tbNoRoom = pos < 0;
         if (tbNoRoom) return false;
         body = t.Vertical ? new Point(t.Bar.X + (t.Bar.Width - W) / 2, pos) : new Point(pos, t.Bar.Y + (t.Bar.Height - H) / 2);
@@ -268,6 +321,12 @@ sealed partial class WidgetForm
         if (inMove || mLive || morphing || sliding || islandOpen) return;
         if (t.Ok && t.Visible)
         {
+            int ck = TbKey(t);
+            if ((ck != tbChooseKey || unchecked(Environment.TickCount - tbChooseAt) > 2000) && !selfTesting)
+            {
+                tbChooseKey = ck; tbChooseAt = Environment.TickCount;
+                if (TbChoose(t)) { Relayout(); return; }
+            }
             PlaceAt(t, false);
             bool nowAway = tbNoRoom;
             if (nowAway != tbAway) { tbAway = nowAway; CheckFullscreen(); }
@@ -360,21 +419,22 @@ sealed partial class WidgetForm
     // The icon in the menu: off -> the main monitor's taskbar -> each other monitor's taskbar -> off.
     void CycleTaskbar()
     {
+        // each taskbar twice: first with the strip by the tray, then at the left end (for centred icons)
         var order = new List<string> { Screen.PrimaryScreen.DeviceName };
         foreach (var sc in Screen.AllScreens) if (!sc.Primary) order.Add(sc.DeviceName);
-        int i = tbMode ? order.IndexOf(TbScreen().DeviceName) : -1;
-        if (i + 1 < order.Count) SetTaskbarMode(true, order[i + 1]); else SetTaskbarMode(false, "");
+        int i = tbMode ? order.IndexOf(TbScreen().DeviceName) * 2 + (tbLeft ? 1 : 0) : -1;
+        if (i + 1 < order.Count * 2) SetTaskbarMode(true, order[(i + 1) / 2], (i + 1) % 2 == 1); else SetTaskbarMode(false, "", false);
     }
 
-    void SetTaskbarMode(bool on, string screen)
+    void SetTaskbarMode(bool on, string screen, bool left = false)
     {
-        if (!IsHandleCreated) { tbMode = on; tbScreen = screen; return; }
+        if (!IsHandleCreated) { tbMode = on; tbScreen = screen; tbLeft = left; return; }
         CloseIslandNow();
         ChangeAnimated(delegate
         {
             if (on && !tbMode) { tbPreX = BodyPos.X; tbPreY = BodyPos.Y; fsEdge = false; onTop = true; tbUserAccent = accentBg; tbUserLight = lightBg; }
             bool wasOn = tbMode;
-            tbMode = on; tbScreen = screen; tbAway = false; tbVert = false; tbSpot = new Point(int.MinValue, 0);
+            tbMode = on; tbScreen = screen; tbLeft = left; tbScanFailed = false; tbCompact = false; tbSkip.Clear(); tbChooseKey = 0; tbAway = false; tbVert = false; tbSpot = new Point(int.MinValue, 0);
             tbTimer.Enabled = on; tbAnim.Stop(); tbIcons = null; tbHooked = null; tbNoRoom = false; if (on) { TbWantScan(); TbGuardStart(); } else TbIconScanner.Unhook();
             if (on) { var t = FindTaskbar(); if (t.Ok && t.Vertical) tbVert = true; }
             if (!on && wasOn) TbGiveBackTheme();
@@ -461,6 +521,7 @@ sealed partial class WidgetForm
         Func<List<int[]>, int> pick = busy => { busy.Add(r(trayA, trayB)); return TbPickGap(0, W0, busy, trayA, trayB, len, m); };
         Func<int, int, int, List<int[]>> icons = (start, count, step) => { var l = new List<int[]>(); for (int i = 0; i < count; i++) l.Add(r(start + i * step, start + i * step + 44)); return l; };
         int p;
+        Func<List<int[]>, int[], List<int[]>> with = (l, x) => { l.Add(x); return l; };
         // left aligned: Start + 6 apps on the left; the strip sits flush against the tray
         p = pick(icons(0, 8, 44)); log.Check(p == trayA - m - len, "taskbar, icons left: flush against the tray (" + p + ")");
         // centred: 8 icons around the middle
@@ -478,10 +539,26 @@ sealed partial class WidgetForm
         p = TbPickGap(0, W0, mir, 0, 281, len, m); log.Check(p == 281 + m, "taskbar, mirrored: flush against the tray on the left (" + p + ")");
         // no stretch long enough anywhere: nothing fits, the widget hides rather than cover an icon
         p = pick(icons(0, 40, 44)); log.Check(p < 0, "taskbar, full: no room reported (" + p + ")");
+        // strip wanted at the left end: centred icons leave the stretch before them free, flush against the bar's start
+        p = TbPickGap(0, W0, with(icons(960 - 4 * 44, 8, 44), r(trayA, trayB)), trayA, trayB, len, m, true); log.Check(p == 0, "taskbar, left end, icons centred: flush at the start (" + p + ")");
+        // left wanted, icons also on the left: the first free stretch after them
+        p = TbPickGap(0, W0, with(icons(0, 8, 44), r(trayA, trayB)), trayA, trayB, len, m, true); log.Check(p == 7 * 44 + 44 + m, "taskbar, left end, icons left: right after them (" + p + ")");
         // no icon list known: only the tray is avoided
         p = pick(new List<int[]>()); log.Check(p == trayA - m - len, "taskbar, icons unknown: flush against the tray (" + p + ")");
         // a taskbar on a side works the same way along y
         p = TbPickGap(0, 1080, new List<int[]> { r(0, 400), r(800, 1080) }, 800, 1080, 300, m); log.Check(p == 800 - m - 300, "taskbar on a side: along y (" + p + ")");
+        // a taskbar menu open (UI Automation: no buttons, or just the menu's items): the icon list is kept
+        var prevIcons = new List<Rectangle>(); for (int i = 0; i < 17; i++) prevIcons.Add(new Rectangle(i * 44, 1032, 44, 48));
+        int sup = 0;
+        log.Check(TbKeepOld(prevIcons, new List<Rectangle>(), ref sup), "taskbar menu open: an empty reading keeps the icon list");
+        log.Check(TbKeepOld(prevIcons, new List<Rectangle> { new Rectangle(1300, 900, 160, 40), new Rectangle(1300, 940, 160, 40) }, ref sup), "taskbar menu open: a reading of just the menu items keeps the icon list");
+        sup = 0; var one = new List<Rectangle>(prevIcons); one.RemoveAt(5);
+        log.Check(!TbKeepOld(prevIcons, one, ref sup), "taskbar: a closed app's button is taken as it is");
+        log.Check(!TbKeepOld(null, new List<Rectangle>(), ref sup), "taskbar: nothing known yet, nothing to keep");
+        // the small cells are narrower than the full strip and fit a taskbar's height
+        bool omode = tbMode, ocmp = tbCompact; tbMode = true; tbCompact = false; int wFull = MiniWidth(); tbCompact = true; int wCmp = MiniWidth(), hCmp = Measure(); tbMode = omode; tbCompact = ocmp;
+        log.Check(wCmp > 0 && wCmp < wFull, "taskbar, compact cells are narrower than the full strip (" + wCmp + " < " + wFull + ")");
+        log.Check(hCmp > 0 && hCmp <= 44 * s, "taskbar, compact cells fit a taskbar's height (" + hCmp + ")");
         // the live taskbar of this PC: a place is found, inside the bar, clear of every button
         var t = FindTaskbar();
         if (t.Ok && t.Visible && !t.Vertical)
@@ -490,7 +567,7 @@ sealed partial class WidgetForm
             log.Check(icns.Count > 0, "taskbar, live: " + icns.Count + " buttons read");
             var busy = new List<int[]>(); foreach (var ic in icns) busy.Add(r(ic.Left, ic.Right));
             int a = t.Tray.Width > 0 ? t.Tray.Left : t.Bar.Right - 130, live = TbPickGap(t.Bar.Left, t.Bar.Right, busy, t.Tray.Left, t.Tray.Right, W, m);
-            log.Check(live >= t.Bar.Left && live + W <= t.Bar.Right, "taskbar, live: a place was found (" + live + " of " + t.Bar.Width + ")");
+            log.Check(live == -1 || (live >= t.Bar.Left && live + W <= t.Bar.Right), "taskbar, live: a place inside the bar, or none when the strip fits nowhere (" + live + " of " + t.Bar.Width + ")");
             tbIcons = null; TbIconScanner.Unhook();
         }
         else log.Line("taskbar, live: not checked (" + (t.Ok ? "hidden or on a side" : "no taskbar") + ")");
@@ -511,10 +588,11 @@ sealed partial class WidgetForm
                 var c = colors[i];
                 tbMode = true; tbColor = c; tbColorKnown = true; accentBg = false; lightBg = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B > 150;
                 UpdateInk(); UpdatePanelColor();
-                miniPref = true; Relayout();
-                for (int pass = 0; pass < 2; pass++)
+                miniPref = true; tbCompact = false; Relayout();
+                for (int pass = 0; pass < 3; pass++)
                 {
                     if (pass == 1) { OpenIsland("ram"); RunAnimation(new List<double>()); var w = Stopwatch.StartNew(); while (Ms(w) < 900) { Application.DoEvents(); Thread.Sleep(20); } BuildIslandContent(); }
+                    if (pass == 2) { tbCompact = true; Relayout(); }
                     Render();
                     var home = Body; var win = WinRect; int bar = (int)Math.Round(48 * s);
                     int barTop = home.Y - win.Y - (bar - H) / 2;
@@ -527,12 +605,12 @@ sealed partial class WidgetForm
                         using (var b = new SolidBrush(lightBg ? Color.FromArgb(90, 90, 100) : Color.FromArgb(200, 200, 210)))
                             for (int k = 0; k < 4; k++) g.FillRectangle(b, 6 + k * (int)(40 * s), barTop + (bar - (int)(24 * s)) / 2, (int)(24 * s), (int)(24 * s));
                         g.DrawImage(canvas, pad, 0);
-                        bmp.Save(Path.Combine(dir, "taskbar-" + names[i] + (pass == 1 ? "-card" : "") + ".png"), ImageFormat.Png);
+                        bmp.Save(Path.Combine(dir, "taskbar-" + names[i] + (pass == 1 ? "-card" : pass == 2 ? "-compact" : "") + ".png"), ImageFormat.Png);
                     }
                     if (pass == 1) CloseIslandNow();
                 }
             }
         }
-        finally { if (fpsHidden) hiddenMini.Remove("fps"); tbMode = false; tbColorKnown = false; miniPref = oldMini; miniDir = oldDir; SetThemeQuiet(0); Relayout(); }
+        finally { if (fpsHidden) hiddenMini.Remove("fps"); tbCompact = false; tbMode = false; tbColorKnown = false; miniPref = oldMini; miniDir = oldDir; SetThemeQuiet(0); Relayout(); }
     }
 }
