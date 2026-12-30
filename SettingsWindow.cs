@@ -354,6 +354,7 @@ sealed class SettingsWindow : Form
         y = Choice(g, draw, x, width, y, Lang.T("menu.size"), Array.ConvertAll(sizes, v => v + "%"), Array.IndexOf(sizes, w.SizePercent), i => w.SizePercent = sizes[i]);
         int[] ops = { 100, 90, 80, 70, 60, 50, 40, 30 };
         y = Choice(g, draw, x, width, y, Lang.T("menu.opacity"), Array.ConvertAll(ops, v => v + "%"), Array.IndexOf(ops, w.OpacityPercent), i => w.OpacityPercent = ops[i]);
+        y = Choice(g, draw, x, width, y, Lang.T("settings.motion"), new[] { Lang.T("settings.motion.all"), Lang.T("settings.motion.basic"), Lang.T("settings.motion.none") }, 2 - w.MotionLevel, i => w.MotionLevel = 2 - i);
 
         // language: a field that opens the list of available languages
         if (draw) Txt(g, Upper(Lang.T("settings.language")), fHead, Dim, x, y);

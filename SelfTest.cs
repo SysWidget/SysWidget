@@ -93,7 +93,27 @@ sealed partial class WidgetForm
             }
         }
         PluginShots(dir, save);
+        TaskbarShots(dir);
         SettingsShot(dir);
+        MenuShot(dir);
+    }
+
+    // The right-click menu, as it looks on screen (shown for a moment, then closed).
+    void MenuShot(string dir)
+    {
+        try
+        {
+            menu.Show(new Point(80, 80));
+            var c = Stopwatch.StartNew();
+            while (Ms(c) < 400) { Application.DoEvents(); Thread.Sleep(20); }
+            using (var bmp = new Bitmap(menu.Width, menu.Height))
+            {
+                menu.DrawToBitmap(bmp, new Rectangle(Point.Empty, menu.Size));
+                bmp.Save(Path.Combine(dir, "menu.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            menu.Close();
+        }
+        catch { }
     }
 
     // The website's picture of Settings > Plugins: Uptime installed with its options open, World clock available.
@@ -167,6 +187,7 @@ sealed partial class WidgetForm
     void RunTests(TestLog log)
     {
         Sample(); Sample();
+        RunTaskbarTests(log);
         // Show every section everywhere for the run (only in memory: nothing is saved).
         hiddenFull.Clear(); hiddenMini.Clear(); detailsOff.Clear(); detailsOn.Clear();
         log.Line("Screen: " + Screen.FromRectangle(Body).WorkingArea + ", DPI scale " + dpi.ToString("0.##", CultureInfo.InvariantCulture) + ", sections: " + string.Join(", ", new List<string>(Sections())));
@@ -179,6 +200,7 @@ sealed partial class WidgetForm
         TestIsland(log, 1, "row");
         TestIsland(log, 2, "column");
         TestFullscreenEdge(log);
+        TestMotion(log);
         TestFpsInGames(log);
         TestPlugins(log);
         TestSettingsWindow(log);
@@ -506,6 +528,68 @@ sealed partial class WidgetForm
         var card = IslandWide ? IslandRect(islandCurH) : Map(CardCanon(islandA, islandCurH), 0, 0);
         bool inX = card.Left >= wa.Left - 1 && card.Right <= wa.Right + 1, inY = card.Top >= wa.Top - 1 && card.Bottom <= wa.Bottom + 1;
         log.Check(inX && inY, name + ": the card is on screen (" + Fmt(card) + " in " + wa + ")");
+    }
+
+    // ---- motion: moving between screen positions plays as a ball (all) or a glide (basic) and lands exactly where
+    // the instant move would; layout changes flow; nothing is left running afterwards.
+    void TestMotion(TestLog log)
+    {
+        log.Line("== Motion");
+        if (!SystemInformation.UIEffectsEnabled) { log.Line("Windows' animation effects are off here: skipped."); log.Line(""); return; }
+        int oldMotion = motion; string oldAnchor = anchor; bool oldMini = miniPref; var oldLoc = Location;
+        motionTest = true;
+        try
+        {
+            miniPref = false; Relayout();
+            string[][] moves = { new[] { "BC", "TC" }, new[] { "TL", "BR" }, new[] { "MR", "ML" } };
+            foreach (int lvl in new[] { 2, 1 })
+            {
+                motion = lvl;
+                foreach (var mv in moves)
+                {
+                    string what = (lvl == 2 ? "all" : "basic") + " " + mv[0] + " -> " + mv[1];
+                    SnapTo(mv[0]); Render();
+                    mTestMs = 0; SnapTo(mv[1], true);
+                    log.Check(mLive && mKind == (lvl == 2 ? MorphKind.Ball : MorphKind.Resize), what + ": the move plays as an animation");
+                    int frames = 0; bool fits = true;
+                    for (double t = 0; t <= mDur + 40 && mLive; t += 16) { mTestMs = t; MorphStep(); frames++; if (mWinW < W || mWinH < H) fits = false; }
+                    log.Check(!mLive && !morphing && !mHiRes && !morphTimer.Enabled && mOld == null && mNew == null, what + ": it ends clean after " + frames + " frames");
+                    log.Check(fits, what + ": the frame window holds the whole panel");
+                    var wa = WorkArea(Body); var b = Body;
+                    int ex = mv[1][1] == 'L' ? wa.Left : mv[1][1] == 'R' ? wa.Right - W : wa.Left + (wa.Width - W) / 2;
+                    int ey = mv[1][0] == 'T' ? wa.Top : mv[1][0] == 'B' ? wa.Bottom - H : wa.Top + (wa.Height - H) / 2;
+                    log.Check(b.Location == new Point(ex, ey) && Size == WinSize() && anchor == mv[1], what + ": lands at " + Fmt(b));
+                }
+                // a layout change (mini mode on and off) flows into the new size
+                mTestMs = 0; int w0 = W; ChangeAnimated(delegate { miniPref = true; Relayout(); });
+                log.Check(W != w0 ? mLive && mKind == MorphKind.Resize : true, "motion " + lvl + ": mini mode flows into its size");
+                for (double t = 0; t <= 1000 && mLive; t += 16) { mTestMs = t; MorphStep(); }
+                log.Check(!mLive && !morphing && Size == WinSize(), "motion " + lvl + ": the layout change ends at the real size");
+                miniPref = false; Relayout();
+            }
+            motion = 0; SnapTo("BC"); mTestMs = 0; SnapTo("TC", true);
+            log.Check(!mLive && !morphing, "motion none: moves at once");
+            // a layout change that throws must not leave the widget frozen or invisible
+            motion = 2; mTestMs = 0; bool threw = false;
+            try { ChangeAnimated(delegate { throw new InvalidOperationException("test"); }); } catch (InvalidOperationException) { threw = true; }
+            log.Check(threw && !mLive && !morphing && mOld == null && mNew == null, "a failing layout change ends clean (the widget is not left frozen)");
+            // the GPU overlay: one failure pauses it and it is tried again; only repeated failures end it
+            Overlay.ResetForTest();
+            log.Check(!Overlay.Broken, "overlay: usable at the start");
+            Overlay.Fail("test"); log.Check(Overlay.Broken, "overlay: one failure pauses it");
+            Overlay.ExpireForTest(); log.Check(!Overlay.Broken, "overlay: tried again after the pause");
+            Overlay.Fail("test"); Overlay.ExpireForTest(); Overlay.Fail("test"); Overlay.ExpireForTest();
+            log.Check(!Overlay.Broken, "overlay: still allowed after three failures");
+            Overlay.Fail("test"); Overlay.ExpireForTest();
+            log.Check(Overlay.Broken, "overlay: the fourth failure in a row ends it");
+            Overlay.ResetForTest();
+        }
+        finally
+        {
+            mTestMs = -1; FinishMorph(); motionTest = false; morphing = false; motion = oldMotion;
+            miniPref = oldMini; anchor = oldAnchor; Relayout(); Location = oldLoc;
+        }
+        log.Line("");
     }
 
     // ---- a fullscreen app hides the taskbar: a widget docked against it slides onto the screen edge and back;

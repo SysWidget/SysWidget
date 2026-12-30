@@ -31,7 +31,7 @@ sealed partial class WidgetForm
     RectangleF islandSeg;                // the hovered stat (for its highlight)
     DateTime islandAutoUntil;
     readonly List<RectangleF> islandBtns = new List<RectangleF>();
-    readonly System.Windows.Forms.Timer islandAnim = new System.Windows.Forms.Timer { Interval = 10 };
+    readonly FrameTimer islandAnim = new FrameTimer(); // ticks once per screen refresh while the card moves
     // The animation runs on the clock, not on timer ticks (which come late or bunch up): a critically damped
     // spring for the card's depth and position, so it starts and stops softly, never overshoots, and keeps its
     // speed when the target changes half-way (pointing at the next stat while the card is still moving).
@@ -76,7 +76,7 @@ sealed partial class WidgetForm
 
     bool IslandMode { get { return mini && islandStyle; } }
     // Mini mode as a column (docked to a side of the screen) instead of a row.
-    bool Vert { get { return mini && (miniDir == 2 || (miniDir == 0 && miniVert)); } }
+    bool Vert { get { return mini && (tbMode ? tbVert : (miniDir == 2 || (miniDir == 0 && miniVert))); } }
     internal bool IslandStyle { get { return islandStyle; } set { islandStyle = value; CloseIslandNow(); Relayout(); SaveSettings(); } }
     internal bool IslandPop { get { return islandPop; } set { islandPop = value; SaveSettings(); } }
     internal int MiniDirection { get { return miniDir; } set { miniDir = value; CloseIslandNow(); Relayout(); AutoDirection(); SaveSettings(); } }
@@ -85,7 +85,7 @@ sealed partial class WidgetForm
     // free spots keep what they had.
     void AutoDirection()
     {
-        if (miniDir != 0 || !mini || !IsHandleCreated) return;
+        if (miniDir != 0 || !mini || tbMode || !IsHandleCreated) return;
         var b = Body; var wa = WorkArea(b);
         bool side = b.Left <= wa.Left || b.Right >= wa.Right, edge = b.Top <= wa.Top || b.Bottom >= wa.Bottom;
         bool v = side && !edge ? true : edge && !side ? false : miniVert;
@@ -105,7 +105,7 @@ sealed partial class WidgetForm
     // The card fits on the strip's straight part (with its joining curves).
     bool Fits { get { return StripLen >= CardAlong + 2 * (IslandRad + Fillet); } }
     // A row too short for the card grows as a whole instead ("wide"); a column too short lets the card overhang.
-    bool IslandWide { get { return !IslandVert && !Fits; } }
+    bool IslandWide { get { return !tbMode && !IslandVert && !Fits; } }
 
     Matrix ToScreen(int ox, int oy)
     {
@@ -129,7 +129,7 @@ sealed partial class WidgetForm
         RectangleF seg; float len = StripLen, w = CardAlong;
         float c = sectionRects.TryGetValue(id, out seg) ? (IslandVert ? seg.Y + seg.Height / 2 : seg.X + seg.Width / 2) : len / 2;
         float lim = IslandRad + Fillet + w / 2;
-        if (lim * 2 <= len) return Math.Max(lim, Math.Min(c, len - lim));
+        if (!tbMode && lim * 2 <= len) return Math.Max(lim, Math.Min(c, len - lim));
         // overhanging: keep the card on screen
         var wa = WorkArea(islandHome);
         float lo = (IslandVert ? wa.Top - islandHome.Y : wa.Left - islandHome.X) + w / 2, hi = (IslandVert ? wa.Bottom - islandHome.Y : wa.Right - islandHome.X) - w / 2;
@@ -142,7 +142,7 @@ sealed partial class WidgetForm
     {
         float full = CardDepth, frac = full > 0 ? Math.Min(1, depth / full) : 0;
         float w0 = Math.Min(along, Math.Max(islandSegLen, 40 * s)), w = w0 + (along - w0) * frac;
-        return new RectangleF(a - w / 2, StripThick - 1, w, depth);
+        return new RectangleF(a - w / 2, StripThick - 1 + TbLift, w, depth);
     }
 
     // "Wide" row: the whole island grows (down or up) and widens to the card if needed.
@@ -163,6 +163,7 @@ sealed partial class WidgetForm
     {
         if (!islandOpen) return Body.Contains(p);
         if (IslandWide) return Rectangle.Round(IslandRect(islandCurH)).Contains(p);
+        if (tbMode && islandCurH > 0.5f) return TbOverIsland(p); // strip, card and the gap between them: nothing else on the taskbar
         return islandHome.Contains(p) || (islandCurH > 0.5f && Rectangle.Round(Map(CardCanon(islandA, islandCurH), 0, 0)).Contains(p));
     }
 
@@ -170,6 +171,7 @@ sealed partial class WidgetForm
     void EnsureIslandWindow()
     {
         float h = Math.Max(islandTargetH, islandCurH);
+        if (Motion == 2 && !selfTesting) h *= 1.12f; // room for the card's little bounce
         RectangleF want;
         if (IslandWide) want = IslandRect(h);
         else
@@ -184,10 +186,46 @@ sealed partial class WidgetForm
         if (u != cur) SetWindowRect(u);
     }
 
+    // The song title (shown in the mini strip) changed width while a card is open: the strip is resized in place and
+    // the card stays up, sliding along to its stat if that moved, instead of closing.
+    internal static int benchMiniExtra;
+    void TitleRelayout()
+    {
+        if (MiniWidth() == W) return;
+        if (!(islandOpen && islandTargetH != 0 && !morphing)) { Relayout(); return; }
+        string id = islandId; var old = islandHome; var wa = WorkArea(old);
+        W = MiniWidth(); H = Measure();
+        int x, y;
+        Point tp;
+        if (tbMode)
+        {
+            // in the taskbar: its place there (the saved screen position is not for this mode); if there is none, where it is
+            if (TbBodyNow(out tp)) { x = tp.X; y = tp.Y; } else { x = old.X + old.Width / 2 > wa.Left + wa.Width / 2 ? old.Right - W : old.X; y = old.Y; }
+        }
+        else if (anchor != "")
+        {
+            x = anchor[1] == 'L' ? wa.Left : anchor[1] == 'R' ? wa.Right - W : wa.Left + (wa.Width - W) / 2;
+            y = anchor[0] == 'T' ? wa.Top : anchor[0] == 'B' ? wa.Bottom - H : wa.Top + (wa.Height - H) / 2;
+        }
+        else
+        {
+            x = old.X + old.Width / 2 > wa.Left + wa.Width / 2 ? old.Right - W : old.X;
+            y = old.Bottom >= wa.Bottom ? old.Bottom - H : old.Y;
+        }
+        var np = tbMode ? new Point(x, y) : ClampTo(new Point(x, y), new Size(W, H), wa);
+        islandHome = new Rectangle(np.X, np.Y, W, H);
+        RectangleF seg; islandSegLen = sectionRects.TryGetValue(id, out seg) ? (IslandVert ? seg.Height : seg.Width) : 0;
+        islandATarget = ATarget(id);
+        BuildIslandContent();
+        EnsureIslandWindow();
+        AnimStart();
+        SaveSettings();
+    }
+
     // ---- open / switch / close
     void OpenIsland(string id)
     {
-        if (!IsHandleCreated || hidden || fsHiddenNow || sliding || updProgress >= 0) return;
+        if (!IsHandleCreated || hidden || fsHiddenNow || sliding || morphing || updProgress >= 0) return;
         bool first = !islandOpen;
         islandCardW = (int)Math.Round(300 * s);
         if (first)
@@ -196,17 +234,17 @@ sealed partial class WidgetForm
             var wa = WorkArea(islandHome);
             if (Vert) // away from the side it's on
             {
-                bool left = islandHome.Left <= wa.Left || (islandHome.Right < wa.Right && islandHome.X + islandHome.Width / 2 < wa.X + wa.Width / 2);
+                bool left = tbMode ? tbEdge == 0 : islandHome.Left <= wa.Left || (islandHome.Right < wa.Right && islandHome.X + islandHome.Width / 2 < wa.X + wa.Width / 2);
                 islandDir = left ? 2 : 3;
             }
-            else islandDir = islandHome.Top + islandHome.Height / 2 > wa.Top + wa.Height / 2 ? 1 : 0; // lower half: up
+            else islandDir = tbMode ? (tbEdge == 1 ? 0 : 1) : islandHome.Top + islandHome.Height / 2 > wa.Top + wa.Height / 2 ? 1 : 0; // lower half: up (in the taskbar: away from it)
             islandOpen = true; islandCurH = 0;
             HidePopup();
             RectangleF seg; islandSegLen = sectionRects.TryGetValue(id, out seg) ? (IslandVert ? seg.Height : seg.Width) : 0;
         }
         islandSwitching = islandCurH > 0.5f;
         // Switching to another stat: the old card fades out while the new one fades in.
-        if (islandSwitching && id != islandId && islandContent != null)
+        if (islandSwitching && id != islandId && islandContent != null && Motion != 0)
         {
             if (islandPrev != null) islandPrev.Dispose();
             islandPrev = islandContent; islandContent = null;
@@ -251,9 +289,12 @@ sealed partial class WidgetForm
         double now = islandClock.Elapsed.TotalMilliseconds;
         float dt = (float)(Math.Min(50, Math.Max(0, now - islandLastMs)) / 1000); islandLastMs = now;
         int n = Math.Max(1, (int)Math.Ceiling(dt / 0.004f)); float h = dt / n;
+        // "All": the card's depth is a touch underdamped, so it settles with a small bounce; "none": it jumps.
+        float zeta = Motion == 2 && !selfTesting ? 0.72f : 1f;
+        if (Motion == 0) { islandCurH = islandTargetH; islandA = islandATarget; islandL = CardAlong; islandVH = islandVA = islandVL = 0; n = 0; }
         for (int i = 0; i < n; i++)
         {
-            islandVH += (-SpringW * SpringW * (islandCurH - islandTargetH) - 2 * SpringW * islandVH) * h; islandCurH += islandVH * h;
+            islandVH += (-SpringW * SpringW * (islandCurH - islandTargetH) - 2 * SpringW * zeta * islandVH) * h; islandCurH += islandVH * h;
             islandVA += (-SpringW * SpringW * (islandA - islandATarget) - 2 * SpringW * islandVA) * h; islandA += islandVA * h;
             islandVL += (-SpringW * SpringW * (islandL - CardAlong) - 2 * SpringW * islandVL) * h; islandL += islandVL * h;
         }
@@ -275,7 +316,7 @@ sealed partial class WidgetForm
         Point c = Cursor.Position;
         if (!OverWidget(c))
         {
-            if (islandOpen && !islandAuto) { islandLeaveMs += hoverTimer.Interval; if (islandLeaveMs >= 300) CloseIsland(); }
+            if (islandOpen && !islandAuto) { islandLeaveMs += hoverTimer.Interval; if (islandLeaveMs >= (tbMode ? 160 : 300)) CloseIsland(); }
             if (!islandOpen || islandTargetH == 0) { hoverTimer.Stop(); hoverId = null; hoverMs = 0; if (!islandOpen) StopTopApps(); }
             return;
         }
@@ -720,9 +761,10 @@ sealed partial class WidgetForm
         {
             RectangleF hr = IslandVert
                 ? new RectangleF(strip.X + 4 * s, strip.Y + islandSeg.Y + 1 * s, strip.Width - 8 * s, islandSeg.Height - 2 * s)
+                : tbMode ? new RectangleF(strip.X + islandSeg.X - 5 * s, strip.Y - 7 * s, islandSeg.Width + 2 * s, strip.Height + 14 * s) // like a taskbar button's highlight
                 : new RectangleF(strip.X + islandSeg.X - 2 * s, strip.Y + 4 * s, islandSeg.Width - 3 * s, strip.Height - 8 * s);
-            using (var hp = Round(hr, IslandVert ? Math.Min(8 * s, hr.Height / 2) : hr.Height / 2))
-            using (var b = new SolidBrush(InkA(lightBg ? 14 : 20))) g.FillPath(b, hp);
+            using (var hp = Round(hr, IslandVert || tbMode ? Math.Min(8 * s, hr.Height / 2) : hr.Height / 2))
+            using (var b = new SolidBrush(InkA(tbMode ? (lightBg ? 24 : 30) : lightBg ? 14 : 20))) g.FillPath(b, hp);
         }
         var state = g.Save();
         g.TranslateTransform(strip.X, strip.Y);
@@ -750,8 +792,8 @@ sealed partial class WidgetForm
         var strip = new RectangleF(home.X - win.X, home.Y - win.Y, home.Width, home.Height);
         var cc = CardCanon(islandA, islandCurH);
         bool showCard = islandCurH > 0.5f;
-        bool overhang = !Fits;
-        bool dl = home.Left <= wa.Left, dt = home.Top <= wa.Top, dr = home.Right >= wa.Right, db = home.Bottom >= wa.Bottom;
+        bool overhang = !Fits || tbMode; // in the taskbar the card floats free of the strip
+        bool dl = !tbMode && home.Left <= wa.Left, dt = !tbMode && home.Top <= wa.Top, dr = !tbMode && home.Right >= wa.Right, db = !tbMode && home.Bottom >= wa.Bottom;
         float f = overhang ? 0 : Math.Min(Fillet, cc.Height / 2), cRad = Math.Min(14 * s, Math.Min(cc.Height / 2, cc.Width / 2));
         float jb = StripThick - 1; // where the card meets the strip (b)
         using (var g = Graphics.FromImage(canvas))
@@ -765,8 +807,8 @@ sealed partial class WidgetForm
             cp.Transform(m); outline.Transform(m);
             g.Clear(Color.Transparent);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.FillPath(bg, sp);
+            g.TextRenderingHint = TextHint;
+            using (var sbg = new SolidBrush(StripFill(StripOpen))) g.FillPath(sbg, sp);
             float L = cc.Left, R = cc.Right;
             if (showCard)
             {
@@ -785,17 +827,17 @@ sealed partial class WidgetForm
                     float cw = islandContent.Width, ch = islandContent.Height, cx, cy;
                     switch (islandDir)
                     {
-                        case 1: cx = strip.X + islandA - cw / 2; cy = strip.Top + 1 - ch; break;
-                        case 2: cx = strip.Right - 1; cy = strip.Y + islandA - ch / 2; break;
-                        case 3: cx = strip.Left + 1 - cw; cy = strip.Y + islandA - ch / 2; break;
-                        default: cx = strip.X + islandA - cw / 2; cy = strip.Bottom - 1; break;
+                        case 1: cx = strip.X + islandA - cw / 2; cy = strip.Top + 1 - ch - TbLift; break;
+                        case 2: cx = strip.Right - 1 + TbLift; cy = strip.Y + islandA - ch / 2; break;
+                        case 3: cx = strip.Left + 1 - cw - TbLift; cy = strip.Y + islandA - ch / 2; break;
+                        default: cx = strip.X + islandA - cw / 2; cy = strip.Bottom - 1 + TbLift; break;
                     }
                     islandContentAt = new PointF(win.X + cx, win.Y + cy);
                     float alpha = islandFresh || islandTargetH == 0 ? Math.Min(1, islandCurH / Math.Max(1, CardDepth)) : 1, k = SwitchFade();
                     if (islandPrev != null)
                     {
                         float ph = islandPrev.Height, px = cx, py = cy;
-                        if (islandDir == 1) py = strip.Top + 1 - ph; else if (islandDir >= 2) py = strip.Y + islandA - ph / 2;
+                        if (islandDir == 1) py = strip.Top + 1 - ph - TbLift; else if (islandDir >= 2) py = strip.Y + islandA - ph / 2;
                         DrawFaded(g, islandPrev, px, py, alpha * (1 - k));
                     }
                     DrawFaded(g, islandContent, cx, cy, alpha * k);
@@ -815,7 +857,7 @@ sealed partial class WidgetForm
                         band.AddRectangle(new RectangleF(L - f, jb - 2, R - L + 2 * f, 4)); band.Transform(m);
                         g.ExcludeClip(new Region(band.GetBounds()));
                     }
-                g.DrawPath(pen, sp);
+                if (!tbMode) g.DrawPath(pen, sp);
                 g.Clip = saved;
                 if (showCard)
                 {
@@ -838,7 +880,7 @@ sealed partial class WidgetForm
     {
         var home = islandHome; var r = IslandRect(islandCurH); var wa = WorkArea(home);
         var local = new RectangleF(r.X - win.X, r.Y - win.Y, r.Width, r.Height);
-        bool dl = r.Left <= wa.Left, dt = r.Top <= wa.Top, dr = r.Right >= wa.Right, db = r.Bottom >= wa.Bottom;
+        bool dl = !tbMode && r.Left <= wa.Left, dt = !tbMode && r.Top <= wa.Top, dr = !tbMode && r.Right >= wa.Right, db = !tbMode && r.Bottom >= wa.Bottom;
         bool up = islandDir == 1;
         var strip = new RectangleF(local.X + (home.X - r.X), up ? local.Bottom - home.Height : local.Y, home.Width, home.Height);
         using (var g = Graphics.FromImage(canvas))
@@ -846,8 +888,8 @@ sealed partial class WidgetForm
         {
             g.Clear(Color.Transparent);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            using (var b = new SolidBrush(panelBg)) g.FillPath(b, path);
+            g.TextRenderingHint = TextHint;
+            using (var b = new SolidBrush(StripFill(StripOpen))) g.FillPath(b, path);
             if (islandContent != null && islandCurH > 0.5f)
             {
                 var saved = g.Clip;

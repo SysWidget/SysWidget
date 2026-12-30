@@ -59,10 +59,26 @@ static class Program
         catch { return false; }
     }
 
+    // A mistake somewhere in the widget must never put a "Continue / Quit" box on the desktop or end the program: it is written to
+    // SysWidget-errors.log next to the settings (kept small, nothing is sent anywhere) and the widget carries on.
+    static int errCount;
+    static void LogError(Exception ex)
+    {
+        try
+        {
+            if (ex == null || Interlocked.Increment(ref errCount) > 20) return;
+            string file = Path.Combine(Path.GetDirectoryName(WidgetForm.IniPath()), "SysWidget-errors.log");
+            if (File.Exists(file) && new FileInfo(file).Length > 64 * 1024) File.Delete(file);
+            File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + ex + "\r\n\r\n");
+        }
+        catch { }
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--shots") { SetProcessDPIAware(); Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); Environment.Exit(WidgetForm.SaveShots(args[1])); }
+        if (args.Length >= 1 && args[0] == "--animbench") { SetProcessDPIAware(); Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); Environment.Exit(WidgetForm.AnimBench(args.Length > 1 ? args[1] : "animbench.txt")); }
         if (args.Length >= 1 && args[0] == "--selftest")
         {
             // Off-screen checks of every mode and language (see SelfTest.cs); runs beside a running widget.
@@ -87,6 +103,9 @@ static class Program
         {
             if (!created) { PingRunning(); return; }
             SetProcessDPIAware();
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate (object s, ThreadExceptionEventArgs e) { LogError(e.Exception); };
+            AppDomain.CurrentDomain.UnhandledException += delegate (object s, UnhandledExceptionEventArgs e) { LogError(e.ExceptionObject as Exception); };
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new WidgetForm());
@@ -359,7 +378,7 @@ sealed partial class WidgetForm : Form
 
     // A copy that already keeps SysWidget.ini next to itself stays portable; otherwise settings live in %APPDATA%\SysWidget
     // (an installed copy in Program Files can't write next to itself).
-    static string IniPath()
+    internal static string IniPath()
     {
         string local = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SysWidget.ini");
         if (File.Exists(local)) return local;
@@ -372,7 +391,8 @@ sealed partial class WidgetForm : Form
     readonly System.Windows.Forms.Timer ctTimer = new System.Windows.Forms.Timer();
     // Hide under cursor: the widget fades out and lets clicks through while the mouse is over it; Ctrl brings it back.
     bool hideHover; float fade = 1f, fadeTarget = 1f;
-    readonly System.Windows.Forms.Timer fadeTimer = new System.Windows.Forms.Timer { Interval = 15 };
+    readonly FrameTimer fadeTimer = new FrameTimer();
+    readonly System.Diagnostics.Stopwatch fadeClock = System.Diagnostics.Stopwatch.StartNew(); double fadeLast = -1;
     int posX = int.MinValue, posY = int.MinValue;
 
     // ------------------------------------------------------------------ look
@@ -380,7 +400,7 @@ sealed partial class WidgetForm : Form
     Font fLabel, fValue, fSmall;
     float scale = 1f; int opacity = 100; bool miniPref;
     // Mini mode as chosen, or forced while a fullscreen app is in front (game-aware mode).
-    bool mini { get { return miniPref || (fsActive && fsMode == 1); } }
+    bool mini { get { return miniPref || tbMode || (fsActive && fsMode == 1); } }
     string anchor = ""; Point moveStart, grab;
     readonly StringFormat sf = (StringFormat)StringFormat.GenericTypographic.Clone();
     SolidBrush brLabel, brValue, brDim, brWarn, brHot;
@@ -404,7 +424,7 @@ sealed partial class WidgetForm : Form
     List<DriveStat> drives = new List<DriveStat>();
     int tick;
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-    ContextMenuStrip menu; ToolStripMenuItem miTop, miLock, miHide;
+    ContextMenuStrip menu; ToolStripMenuItem miHide;
     NotifyIcon tray; bool hidden; string trayText = "", notifiedTag;
     static readonly int WM_SHOWME = Program.RegisterWindowMessage("SysWidget.Show");
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
@@ -432,7 +452,8 @@ sealed partial class WidgetForm : Form
         H = Measure();
         Size = WinSize();
         PlaceBody(ValidPosition(posX, posY));
-        if (anchor != "") SnapTo(anchor);
+        if (anchor != "" && !tbMode) SnapTo(anchor);
+        TbInit();
         BuildMenu();
         BuildTray();
         timer.Interval = intervalMs;
@@ -442,6 +463,9 @@ sealed partial class WidgetForm : Form
         ctTimer.Tick += delegate { CheckInteractive(); };
         fadeTimer.Tick += delegate { FadeStep(); };
         slideTimer.Tick += delegate { SlideStep(); };
+        morphTimer.Tick += delegate { MorphStep(); };
+        dragTimer.Tick += delegate { DragFrame(); };
+        FrameTimer.Owner = this;
         hoverTimer.Tick += delegate { HoverStep(); };
         islandAnim.Tick += delegate { IslandStep(); };
     }
@@ -459,7 +483,7 @@ sealed partial class WidgetForm : Form
 
     void Relayout()
     {
-        FinishSlide();
+        FinishSlide(); FinishMorph();
         CloseIslandNow();
         Rectangle old = IsHandleCreated ? Body : Rectangle.Empty;
         ApplyScale();
@@ -468,6 +492,7 @@ sealed partial class WidgetForm : Form
         Size = WinSize();
         if (IsHandleCreated)
         {
+            if (tbMode) { PlaceInTaskbar(); Render(); return; }
             if (anchor != "") { SnapTo(anchor); Render(); return; }
             // Keep the right edge (right half of screen) and a bottom-docked edge in place.
             var wa = WorkArea(old);
@@ -483,7 +508,7 @@ sealed partial class WidgetForm : Form
     int M;
     bool dL, dT, dR, dB;
     Size WinSize() { return new Size(W + 2 * M, H + 2 * M); }
-    Rectangle Body { get { return islandOpen ? islandHome : pendingWin.HasValue ? new Rectangle(pendingWin.Value.X + M, pendingWin.Value.Y + M, W, H) : new Rectangle(Left + M, Top + M, W, H); } }
+    Rectangle Body { get { return mLive ? mFinalBody : islandOpen ? islandHome : pendingWin.HasValue ? new Rectangle(pendingWin.Value.X + M, pendingWin.Value.Y + M, W, H) : new Rectangle(Left + M, Top + M, W, H); } }
 
     // Moving or resizing a layered window and then giving it its new picture are two steps, and Windows can show
     // a frame in between: the old picture at the new place, a visible jump. Instead the new picture is drawn for
@@ -531,7 +556,7 @@ sealed partial class WidgetForm : Form
     }
 
     // A quick ease-out slide of the whole window (about 0.16 s); the docked shape stays as it is on the way.
-    readonly System.Windows.Forms.Timer slideTimer = new System.Windows.Forms.Timer { Interval = 10 };
+    readonly FrameTimer slideTimer = new FrameTimer();
     readonly System.Diagnostics.Stopwatch slideClock = new System.Diagnostics.Stopwatch();
     Point slideFrom, slideTo; bool sliding, slideHiRes;
     const double SlideMs = 160;
@@ -539,7 +564,7 @@ sealed partial class WidgetForm : Form
     void SlideTo(Point to)
     {
         slideFrom = new Point(Left, Top); slideTo = to;
-        if (hidden || fsHiddenNow || !SystemInformation.UIEffectsEnabled || slideFrom == to) { sliding = false; slideTimer.Stop(); Location = to; Render(); return; }
+        if (hidden || fsHiddenNow || Motion == 0 || slideFrom == to) { sliding = false; slideTimer.Stop(); Location = to; Render(); return; }
         sliding = true; slideClock.Restart();
         if (!slideHiRes) { timeBeginPeriod(1); slideHiRes = true; }
         slideTimer.Start();
@@ -569,6 +594,7 @@ sealed partial class WidgetForm : Form
 
     void UpdateDock(Rectangle b)
     {
+        if (tbMode) { dL = dT = dR = dB = false; return; } // in the taskbar it touches no screen edge
         var wa = WorkArea(b);
         dL = b.Left <= wa.Left; dT = b.Top <= wa.Top; dR = b.Right >= wa.Right; dB = b.Bottom >= wa.Bottom;
     }
@@ -633,6 +659,7 @@ sealed partial class WidgetForm : Form
         if (!PassThrough) { FadeTo(1f); return; }
         bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         bool over = OverWidget(Cursor.Position);
+        if (over) PrewarmOverlay();
         bool want = (ctrl && over) || inMove || (menu != null && menu.Visible);
         FadeTo(hideHover && over && !want ? 0f : 1f);
         if (want == interactive) return;
@@ -659,20 +686,27 @@ sealed partial class WidgetForm : Form
     {
         if (fadeTarget == t && (fade == t || fadeTimer.Enabled)) return;
         fadeTarget = t;
+        if (!fadeTimer.Enabled) fadeLast = -1;
         fadeTimer.Enabled = true;
     }
 
-    // ~140 ms from shown to gone (and back).
+    // ~140 ms from shown to gone (and back), by the clock, one step per screen refresh.
     void FadeStep()
     {
-        const float step = 15f / 140f;
+        double now = fadeClock.Elapsed.TotalMilliseconds;
+        float step = (float)((fadeLast < 0 ? 7 : Math.Min(50, now - fadeLast)) / 140.0); fadeLast = now;
         fade = fade < fadeTarget ? Math.Min(fadeTarget, fade + step) : Math.Max(fadeTarget, fade - step);
         if (IsHandleCreated && !hidden)
         {
-            var blend = new BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = Alpha(), AlphaFormat = 1 };
-            UpdateLayeredAlpha(Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref blend, 2 /*ULW_ALPHA*/);
+            // on the way: the overlay shows the picture at the new opacity; at the end the real window takes over
+            if (fade != fadeTarget && canvasBits != IntPtr.Zero && OverlayFrame(new Rectangle(Left, Top, Width, Height))) { }
+            else
+            {
+                var blend = new BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = Alpha(), AlphaFormat = 1 };
+                UpdateLayeredAlpha(Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref blend, 2 /*ULW_ALPHA*/);
+            }
         }
-        if (fade == fadeTarget) fadeTimer.Enabled = false;
+        if (fade == fadeTarget) { fadeTimer.Enabled = false; EndOverlayIfIdle(); }
     }
     protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -719,7 +753,8 @@ sealed partial class WidgetForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        timer.Stop(); ctTimer.Stop(); fadeTimer.Stop(); hoverTimer.Stop(); AnimStop(); slideTimer.Stop();
+        timer.Stop(); ctTimer.Stop(); fadeTimer.Stop(); hoverTimer.Stop(); AnimStop(); slideTimer.Stop(); morphTimer.Stop(); dragTimer.Stop(); DisposeOverlay();
+        if (mHiRes) { timeEndPeriod(1); mHiRes = false; }
         if (slideHiRes) { timeEndPeriod(1); slideHiRes = false; }
         if (fgHook != IntPtr.Zero) UnhookWinEvent(fgHook);
         UnregisterHotKey(Handle, 1); UnregisterHotKey(Handle, 2);
@@ -790,7 +825,11 @@ sealed partial class WidgetForm : Form
         if (mini && IsLive("media"))
         {
             string mt = NowPlaying.Has ? NowPlaying.Title : "";
-            if (mt != miniTitle) { miniTitle = mt; if (MiniWidth() != W) Relayout(); }
+            if (mt != miniTitle)
+            {
+                miniTitle = mt;
+                TitleRelayout();
+            }
         }
         IslandTick();
         UpdateRtss();
@@ -995,8 +1034,9 @@ sealed partial class WidgetForm : Form
         gameNow = full;
         if (a != fsActive) { fsActive = a; if (!a) fsOverride = false; if (fsMode == 1) { Relayout(); relayout = false; } }
         if (relayout) Relayout(); // FPS appears or goes away
-        EdgeChanged(full);
-        bool hide = fsActive && fsMode == 2 && !hidden && !fsOverride;
+        if (!tbMode) EdgeChanged(full);
+        // In the taskbar the widget goes with it: away while the taskbar is hidden (fullscreen app, auto-hide, Explorer restarting).
+        bool hide = tbMode ? (full || tbAway) && !hidden : fsActive && fsMode == 2 && !hidden && !fsOverride;
         if (hide == fsHiddenNow) return;
         fsHiddenNow = hide;
         if (hide) { HidePopup(); CloseIslandNow(); ShowWindow(Handle, 0 /*SW_HIDE*/); }
@@ -1033,7 +1073,7 @@ sealed partial class WidgetForm : Form
 
     void Render(bool dock = true)
     {
-        if (!IsHandleCreated || H <= 0) return;
+        if (!IsHandleCreated || H <= 0 || morphing) return;
         if (islandOpen) { RenderIsland(); return; }
         if (dock && !sliding) UpdateDock(Body);
         var ws = WinSize();
@@ -1042,7 +1082,7 @@ sealed partial class WidgetForm : Form
         {
             g.Clear(Color.Transparent);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.TextRenderingHint = TextHint;
             g.TranslateTransform(M, M);
             Draw(g);
         }
@@ -1087,25 +1127,28 @@ sealed partial class WidgetForm : Form
         {
             if (canvasDC != IntPtr.Zero) DeleteDC(canvasDC);
             canvasDC = IntPtr.Zero;
-            canvas = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            canvas = new Bitmap(w, h, PixelFormat.Format32bppArgb); canvasBits = IntPtr.Zero;
             return;
         }
         canvasOld = SelectObject(canvasDC, canvasDib);
-        canvas = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, bits);
+        canvas = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, bits); canvasBits = bits;
     }
 
     void FreeCanvas()
     {
         if (canvas != null) { canvas.Dispose(); canvas = null; }
         if (canvasDC != IntPtr.Zero) { SelectObject(canvasDC, canvasOld); DeleteObject(canvasDib); DeleteDC(canvasDC); }
-        canvasDC = canvasDib = canvasOld = IntPtr.Zero;
+        canvasDC = canvasDib = canvasOld = IntPtr.Zero; canvasBits = IntPtr.Zero;
     }
 
     void Present(Bitmap bmp)
     {
+        // while something animates the frames go through the overlay (the layered window can't keep up with the screen)
+        if (bmp == canvas && dragBall && !dragDrawing) return; // while the ball is dragged only the drag draws: the real window stays hidden (the once-a-second refresh used to flash it)
+        if (bmp == canvas && canvasBits != IntPtr.Zero && OverlayFrame(pendingWin ?? new Rectangle(Left, Top, Width, Height))) return;
         if (bmp == canvas && canvasDC != IntPtr.Zero)
         {
-            GdiFlush();
+            GdiFlush(); ulwCount++;
             IntPtr sdc = GetDC(IntPtr.Zero);
             try
             {
@@ -1121,6 +1164,7 @@ sealed partial class WidgetForm : Form
                 else UpdateLayeredWindow(Handle, sdc, IntPtr.Zero, ref sz, canvasDC, ref p0, 0, ref bf, 2 /*ULW_ALPHA*/);
             }
             finally { ReleaseDC(IntPtr.Zero, sdc); }
+            EndOverlayIfIdle();
             return;
         }
         IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen), hbmp = IntPtr.Zero, old = IntPtr.Zero;
@@ -1147,8 +1191,8 @@ sealed partial class WidgetForm : Form
 
         if (H > 0)
             using (var path = PanelPath())
-            using (var b = new SolidBrush(panelBg))
-            using (var p = PassThrough && interactive ? new Pen(Color.FromArgb(200, cCpu), 1.5f * s) : new Pen(InkA(34), 1))
+            using (var b = new SolidBrush(StripFill(0)))
+            using (var p = tbMode ? new Pen(Color.Transparent, 1) : PassThrough && interactive ? new Pen(Color.FromArgb(200, cCpu), 1.5f * s) : new Pen(InkA(34), 1))
             {
                 g.FillPath(b, path);
                 var saved = g.Clip;
@@ -1297,7 +1341,7 @@ sealed partial class WidgetForm : Form
     int MiniWidth()
     {
         if (Vert) return MiniColumnWidth();
-        using (var b = new Bitmap(1, 1)) using (var g = Graphics.FromImage(b)) return (int)Math.Ceiling(MiniLayout(g, false) + pad * 0.9f);
+        using (var b = new Bitmap(1, 1)) using (var g = Graphics.FromImage(b)) return (int)Math.Ceiling(MiniLayout(g, false) + pad * 0.9f) + benchMiniExtra;
     }
 
     float MiniLayout(Graphics g, bool draw)
@@ -1548,19 +1592,20 @@ sealed partial class WidgetForm : Form
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_SHOWME && WM_SHOWME != 0) { if (hidden) SetHidden(false); return; }
+        if (m.Msg == WM_TASKBARCREATED && WM_TASKBARCREATED != 0 && tbMode) { tbIcons = null; tbHooked = null; TbWantScan(); TbBurst(); BeginInvoke((MethodInvoker)TbTick); } // Explorer restarted
         if (m.Msg == 0x201 /*WM_LBUTTONDOWN*/ || m.Msg == WM_LBUTTONDBLCLK)
         {
             int btn = MediaButtonAt(Cursor.Position);
             if (btn >= 0) { NowPlaying.Command(btn); return; }
         }
-        if (m.Msg == 0xA0 /*WM_NCMOUSEMOVE*/ || m.Msg == 0x200 /*WM_MOUSEMOVE*/) StartHover();
+        if (m.Msg == 0xA0 /*WM_NCMOUSEMOVE*/ || m.Msg == 0x200 /*WM_MOUSEMOVE*/) { StartHover(); PrewarmOverlay(); }
         switch (m.Msg)
         {
             // Media buttons are clickable; everywhere else the panel drags (unless locked).
-            case WM_NCHITTEST: m.Result = (IntPtr)(locked || islandOpen || MediaButtonAt(Cursor.Position) >= 0 ? 1 /*HTCLIENT*/ : 2 /*HTCAPTION*/); return;
+            case WM_NCHITTEST: m.Result = (IntPtr)(locked || tbMode || mLive || islandOpen || MediaButtonAt(Cursor.Position) >= 0 ? 1 /*HTCLIENT*/ : 2 /*HTCAPTION*/); return;
             case 0x312: // WM_HOTKEY
                 if (m.WParam.ToInt64() == 1) SetHidden(!hidden);
-                else if (m.WParam.ToInt64() == 2) { miniPref = !miniPref; Relayout(); AutoDirection(); SaveSettings(); }
+                else if (m.WParam.ToInt64() == 2) { ChangeAnimated(delegate { miniPref = !miniPref; Relayout(); AutoDirection(); }); SaveSettings(); }
                 else if (plugins != null) plugins.HotkeyPressed((int)m.WParam.ToInt64());
                 return;
             case WM_MOUSEACTIVATE: m.Result = (IntPtr)3; /*MA_NOACTIVATE*/ return;
@@ -1583,7 +1628,7 @@ sealed partial class WidgetForm : Form
                 r.L = p.X - M; r.T = p.Y - M; r.R = r.L + ww; r.B = r.T + wh;
                 Marshal.StructureToPtr(r, m.LParam, false);
                 moveTarget = new Point(r.L, r.T); hasMoveTarget = true;
-                UpdateDock(new Rectangle(p.X, p.Y, W, H)); Render(false);
+                if (!dragBall) { UpdateDock(new Rectangle(p.X, p.Y, W, H)); Render(false); }
                 m.Result = (IntPtr)1; return;
             }
             case WM_NCLBUTTONDBLCLK:
@@ -1591,6 +1636,7 @@ sealed partial class WidgetForm : Form
             case WM_WINDOWPOSCHANGING:
             {
                 var wp = (WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(WINDOWPOS)); bool changed = false;
+                if (dragBall && inMove && (wp.flags & SWP_NOMOVE) == 0) { wp.flags |= SWP_NOMOVE; changed = true; } // the ball is drawn by the overlay: the hidden window needn't follow every mouse move
                 // Windows 11 keeps a dragged window's top edge on screen, which pushed a top-docked panel down by
                 // its transparent margin and broke the dock. Put the window exactly where WM_MOVING placed it.
                 if (inMove && hasMoveTarget && (wp.flags & SWP_NOMOVE) == 0 && (wp.x != moveTarget.X || wp.y != moveTarget.Y))
@@ -1608,9 +1654,9 @@ sealed partial class WidgetForm : Form
             case 0x1A:  // WM_SETTINGCHANGE (also sent for theme / colour changes)
                 if (accentBg) BeginInvoke((MethodInvoker)UpdatePanelColor);
                 break;
-            case WM_ENTERSIZEMOVE: FinishSlide(); hasMoveTarget = false; inMove = true; moveStart = Location; grab = new Point(Cursor.Position.X - (Left + M), Cursor.Position.Y - (Top + M)); break;
-            case WM_EXITSIZEMOVE: inMove = false; hasMoveTarget = false; if (Location != moveStart) { anchor = ""; AutoDirection(); } SaveSettings(); break;
-            case WM_DISPLAYCHANGE: BeginInvoke((MethodInvoker)delegate { if (anchor != "") SnapTo(anchor); else PlaceBody(ValidPosition(Left + M, Top + M)); }); break;
+            case WM_ENTERSIZEMOVE: FinishSlide(); FinishMorph(); hasMoveTarget = false; inMove = true; moveStart = Location; grab = new Point(Cursor.Position.X - (Left + M), Cursor.Position.Y - (Top + M)); BeginDragBall(); break;
+            case WM_EXITSIZEMOVE: if (dragBall) { EndDragBall(); break; } inMove = false; hasMoveTarget = false; if (Location != moveStart) { anchor = ""; AutoDirection(); } SaveSettings(); break;
+            case WM_DISPLAYCHANGE: BeginInvoke((MethodInvoker)delegate { if (tbMode) { TbWantScan(); PlaceInTaskbar(); } else if (anchor != "") SnapTo(anchor); else PlaceBody(ValidPosition(Left + M, Top + M)); }); break;
         }
         base.WndProc(ref m);
     }
@@ -1704,6 +1750,7 @@ sealed partial class WidgetForm : Form
     }
 
     // Open the menu and its submenus toward the inside of the current screen, never onto the next monitor.
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     void ShowMenu()
     {
         Point c = Cursor.Position;
@@ -1711,7 +1758,15 @@ sealed partial class WidgetForm : Form
         bool right = c.X > wa.Left + wa.Width / 2, bottom = c.Y > wa.Top + wa.Height / 2;
         menu.Show(c, right ? (bottom ? ToolStripDropDownDirection.AboveLeft : ToolStripDropDownDirection.BelowLeft)
                            : (bottom ? ToolStripDropDownDirection.AboveRight : ToolStripDropDownDirection.BelowRight));
+        // The menu is a window of its own that Windows leaves inactive, and an inactive menu ignores hover and eats
+        // the first click. We were just clicked, so we may take the foreground: do it, unless a game or video is
+        // fullscreen in front, which we leave undisturbed.
+        try { if (!FullscreenInFront()) SetForegroundWindow(menu.Handle); } catch { }
+        // The right-click that opened the menu can leave the mouse captured by the widget window, and then the first click
+        // on the menu goes to the widget instead. Let go of it.
+        try { ReleaseCapture(); } catch { }
     }
+    [DllImport("user32.dll")] static extern bool ReleaseCapture();
 
     Point ValidPosition(int x, int y)
     {
@@ -1875,7 +1930,7 @@ sealed partial class WidgetForm : Form
     }
 
     internal bool Compact { get { return compact; } set { compact = value; LayoutChanged(); } }
-    internal int Theme { get { return lightBg ? 2 : accentBg ? 1 : 0; } set { SetTheme(value); } }
+    internal int Theme { get { return tbMode ? (tbUserLight ? 2 : tbUserAccent ? 1 : 0) : lightBg ? 2 : accentBg ? 1 : 0; } set { SetTheme(value); } }
     internal int GraphStyle { get { return graphStyle; } set { graphStyle = value; Render(); SaveSettings(); } }
     internal int IntervalMs { get { return intervalMs; } set { intervalMs = value; timer.Interval = value; ResizeHistory(); SaveSettings(); } }
     internal int GraphSeconds { get { return graphSec; } set { graphSec = value; ResizeHistory(); Render(); SaveSettings(); } }
@@ -2021,7 +2076,7 @@ sealed partial class WidgetForm : Form
     readonly Dictionary<string, RectangleF> sectionRects = new Dictionary<string, RectangleF>();
     bool hoverApps = true; string hoverId; int hoverMs; AppsPopup popup; TopApps topApps;
 
-    void StartHover() { if ((hoverApps || IslandMode) && !hoverTimer.Enabled) { hoverId = null; hoverMs = 0; hoverTimer.Start(); } }
+    void StartHover() { if ((hoverApps || IslandMode) && !hoverTimer.Enabled) { hoverId = null; hoverMs = 0; hoverTimer.Start(); PrewarmOverlay(); } }
 
     void HoverStep()
     {
@@ -2155,7 +2210,7 @@ sealed partial class WidgetForm : Form
         string v = InputBox.Ask(owner, title, prompt, value, dpi);
         if (v != null) done(v);
     }
-    internal int SizePercent { get { return (int)Math.Round(scale * 100); } set { scale = value / 100f; ApplyScale(); LayoutChanged(); } }
+    internal int SizePercent { get { return (int)Math.Round(scale * 100); } set { ChangeAnimated(delegate { scale = value / 100f; ApplyScale(); Relayout(); }); SaveSettings(); if (settings != null && !settings.IsDisposed) settings.Invalidate(); } }
     internal int OpacityPercent { get { return opacity; } set { opacity = value; Render(); SaveSettings(); } }
 
     internal void ResetLayout()
@@ -2166,7 +2221,7 @@ sealed partial class WidgetForm : Form
 
     internal void LayoutChanged()
     {
-        Relayout(); SaveSettings();
+        RelayoutAnimated(); SaveSettings();
         if (settings != null && !settings.IsDisposed) settings.Invalidate();
     }
 
@@ -2217,9 +2272,7 @@ sealed partial class WidgetForm : Form
             miUpdate.ToolTipText = updateNotes;
             miUpdate.Enabled = !updating;
         };
-        miTop = new ToolStripMenuItem(Lang.T("menu.ontop"), null, delegate { SetOnTop(!onTop); SaveSettings(); });
-        miLock = new ToolStripMenuItem(Lang.T("menu.lock"), null, delegate { locked = !locked; SaveSettings(); });
-        var miMini = new ToolStripMenuItem(Lang.T("menu.mini"), null, delegate { miniPref = !miniPref; Relayout(); AutoDirection(); SaveSettings(); });
+        var miMini = new ToolStripMenuItem(Lang.T("menu.mini"), null, delegate { ChangeAnimated(delegate { miniPref = !miniPref; Relayout(); AutoDirection(); }); SaveSettings(); });
         miHide = new ToolStripMenuItem(Lang.T("menu.hide"), null, delegate { SetHidden(!hidden); });
         menu.Items.Add(miHide); menu.Items.Add(new ToolStripSeparator());
         menu.Opening += delegate { miHide.Text = Lang.T(hidden ? "menu.unhide" : "menu.hide"); };
@@ -2233,37 +2286,30 @@ sealed partial class WidgetForm : Form
         var mHover = new ToolStripMenuItem(Lang.T("menu.hidehover"), null, delegate { SetMouseMode(2); });
         mouse.DropDownItems.Add(mNormal); mouse.DropDownItems.Add(mClick); mouse.DropDownItems.Add(mHover);
         mouse.DropDownOpening += delegate { mNormal.Checked = !clickThrough && !hideHover; mClick.Checked = clickThrough && !hideHover; mHover.Checked = hideHover; };
-        menu.Items.Add(miTop); menu.Items.Add(miLock); menu.Items.Add(mouse);
+        // Pin (always on top) and padlock (lock position) light up in the accent colour while they are on.
+        menu.Items.Add(new MenuIconRow(dpi, new[] { MenuIconRow.Pin, MenuIconRow.Lock, MenuIconRow.Bar },
+            new Action[] { delegate { menu.Close(ToolStripDropDownCloseReason.ItemClicked); SetOnTop(!onTop); SaveSettings(); }, delegate { menu.Close(ToolStripDropDownCloseReason.ItemClicked); locked = !locked; SaveSettings(); }, delegate { menu.Close(ToolStripDropDownCloseReason.ItemClicked); CycleTaskbar(); } },
+            new Func<bool>[] { () => onTop, () => locked, () => tbMode }));
+        menu.Items.Add(mouse);
         menu.Closed += delegate { CheckInteractive(); };
         var show = new ToolStripMenuItem(Lang.T("menu.show"));
         show.DropDownItems.Add(new ToolStripMenuItem("\u2026")); // filled when opened, from the current order and mode
         show.DropDownOpening += delegate { FillShowMenu(show); };
         show.DropDown.Closing += (o, e) => { if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true; };
-        var pos = new ToolStripMenuItem(Lang.T("menu.position"));
-        string[] codes = { "TL", "TC", "TR", "-", "ML", "MC", "MR", "-", "BL", "BC", "BR" };
-
-        for (int i = 0; i < codes.Length; i++)
-        {
-            if (codes[i] == "-") { pos.DropDownItems.Add(new ToolStripSeparator()); continue; }
-            string c = codes[i]; var it = new ToolStripMenuItem(Lang.T("pos." + c.ToLowerInvariant())) { Tag = c };
-            it.Click += delegate { SnapTo(c); };
-            pos.DropDownItems.Add(it);
-        }
-        pos.DropDownOpening += delegate
-        {
-            foreach (ToolStripItem it in pos.DropDownItems) { var mi = it as ToolStripMenuItem; if (mi != null) mi.Checked = (string)mi.Tag == anchor; }
-        };
+        // Where the widget sits: a tiny screen with nine spots, no words to translate.
+        var posPick = new MenuPicker(dpi, delegate (string c) { menu.Close(ToolStripDropDownCloseReason.ItemClicked); SnapTo(c, true); });
+        menu.Opening += delegate { posPick.Current = anchor; posPick.Invalidate(); };
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(pos); menu.Items.Add(show);
-        menu.Items.Add(new ToolStripMenuItem(Lang.T("menu.settings"), null, delegate { OpenSettings(); }));
-        menu.Items.Add(new ToolStripMenuItem(Lang.T("menu.tips"), null, delegate { ShowTips(); }));
+        menu.Items.Add(posPick); menu.Items.Add(show);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem(Lang.T("menu.taskmgr"), null, delegate { OpenTaskManager(); }));
-        menu.Items.Add(new ToolStripMenuItem(Lang.T("menu.exit"), null, delegate { Close(); }));
+        // Settings, help, support and exit are universal symbols: one row of icons instead of four translated lines.
+        Action<Action> run = delegate (Action a) { menu.Close(ToolStripDropDownCloseReason.ItemClicked); a(); };
+        menu.Items.Add(new MenuIconRow(dpi, new[] { MenuIconRow.Gear, MenuIconRow.Help, MenuIconRow.Heart, MenuIconRow.Power },
+            new Action[] { delegate { run(OpenSettings); }, delegate { run(ShowTips); }, delegate { run(delegate { OpenUrl(DonateUrl); }); }, delegate { run(Close); } }));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem(Lang.F("menu.about", VersionText, "Dimokat"), null, delegate { OpenUrl("https://github.com/" + Repo); }) { Name = "dim" });
-        menu.Items.Add(new ToolStripMenuItem(Lang.T("menu.donate"), null, delegate { OpenUrl(DonateUrl); }));
-        menu.Opening += delegate { CloseIslandNow(); miTop.Checked = onTop; miLock.Checked = locked; };
+        menu.Opening += delegate { CloseIslandNow(); };
         // Submenus open toward the inside of the screen the menu is on (also when opened from the tray).
         menu.Opening += delegate
         {
@@ -2334,7 +2380,7 @@ sealed partial class WidgetForm : Form
 
     void UpdatePanelColor()
     {
-        Color c = accentBg ? PanelFromAccent(SystemAccent()) : lightBg ? LightBg : DarkBg;
+        Color c = tbMode && tbColorKnown ? tbColor : accentBg ? PanelFromAccent(SystemAccent()) : lightBg ? LightBg : DarkBg;
         if (c.ToArgb() == panelBg.ToArgb()) return;
         panelBg = c; MenuLook.SetBase(lightBg ? DarkBg : c, accentBg); // menus and windows stay dark with the light panel
         UpdateInk();
@@ -2343,7 +2389,7 @@ sealed partial class WidgetForm : Form
         if (settings != null && !settings.IsDisposed) settings.ApplyFrameColors();
     }
 
-    void SetTheme(int t) { accentBg = t == 1; lightBg = t == 2; UpdatePanelColor(); Render(); SaveSettings(); }
+    void SetTheme(int t) { if (tbMode) { tbUserAccent = t == 1; tbUserLight = t == 2; SaveSettings(); return; } accentBg = t == 1; lightBg = t == 2; UpdatePanelColor(); Render(); SaveSettings(); }
 
     void UpdateInk()
     {
@@ -2465,16 +2511,19 @@ sealed partial class WidgetForm : Form
 
     void SetHidden(bool h)
     {
+        FinishMorph();
+        bool pop = Motion == 2 && h != hidden && !fsHiddenNow; // a drop shrinks away / grows back
         hidden = h;
         if (!h && fsActive && fsMode == 2) fsOverride = true; // shown by hand during a fullscreen app: stay
         fsHiddenNow = false;
         if (h) { HidePopup(); CloseIslandNow(); }
         if (IsHandleCreated)
         {
-            if (h) ShowWindow(Handle, 0 /*SW_HIDE*/);
+            if (h) { if (!(pop && PopOut())) ShowWindow(Handle, 0 /*SW_HIDE*/); }
             else
             {
-                Render(); ShowWindow(Handle, 8 /*SW_SHOWNA*/);
+                if (!(pop && PopIn())) Render();
+                ShowWindow(Handle, 8 /*SW_SHOWNA*/);
                 if (onTop) SetOnTop(true); else { desktopRaised = false; SendToDesktopLevel(); }
             }
         }
@@ -2805,9 +2854,15 @@ sealed partial class WidgetForm : Form
     }
 
     // Snap to one of 9 spots on the current screen: [T|M|B][L|C|R]. Stays snapped through size/mode changes.
-    void SnapTo(string a)
+    void SnapTo(string a, bool animate = false)
     {
-        CloseIslandNow();
+        if (tbMode) LeaveTaskbar(); // choosing a spot on the screen leaves the taskbar
+        CloseIslandNow(); FinishMorph();
+        MoveToAnchor(a, animate);
+    }
+
+    void ApplyAnchor(string a)
+    {
         anchor = a;
         var wa = WorkArea(Body);
         int x = a[1] == 'L' ? wa.Left : a[1] == 'R' ? wa.Right - W : wa.Left + (wa.Width - W) / 2;
@@ -2894,6 +2949,7 @@ sealed partial class WidgetForm : Form
                 else if (k == "anchor") { if (v.Length == 2 && "TMB".IndexOf(v[0]) >= 0 && "LCR".IndexOf(v[1]) >= 0) anchor = v; }
                 else if (k == "scale") { float f; if (float.TryParse(v, NumberStyles.Float, CI, out f) && f >= 0.5f && f <= 3f) scale = f; }
                 else if (k == "opacity") { if (int.TryParse(v, out n) && n >= 10 && n <= 100) opacity = n; }
+                else if (k == "motion") { if (int.TryParse(v, out n) && n >= 0 && n <= 2) motion = n; }
                 else if (k == "show") legacyShow = v;
                 else if (k == "graph") graphStyle = v == "line" ? 1 : v == "bars" ? 2 : 0;
                 else if (k == "interval") { if (int.TryParse(v, out n) && (n == 500 || n == 1000 || n == 2000)) intervalMs = n; }
@@ -2911,6 +2967,8 @@ sealed partial class WidgetForm : Form
                 else if (k == "minidir") miniDir = v == "row" ? 1 : v == "column" ? 2 : 0;
                 else if (k == "minivert") miniVert = v == "1";
                 else if (k == "rtss") rtss = v == "1";
+                else if (k == "taskbar") tbMode = v == "1" && !selfTesting;
+                else if (k == "tbscreen") tbScreen = v;
                 else if (k == "pluginsoff") pluginsOff = Split(v);
                 else if (k == "version") lastVersion = v;
                 else if (k == "notes") doneNotes = v.Replace("\\n", "\n");
@@ -2951,9 +3009,9 @@ sealed partial class WidgetForm : Form
         try
         {
             File.WriteAllLines(iniPath, new[] {
-                "x=" + (Left + M).ToString(CI), "y=" + (Top + M).ToString(CI),
-                "ontop=" + (onTop ? "1" : "0"), "locked=" + (locked ? "1" : "0"), "clickthrough=" + (clickThrough ? "1" : "0"), "hidehover=" + (hideHover ? "1" : "0"), "mini=" + (miniPref ? "1" : "0"), "hidden=" + (hidden ? "1" : "0"), "bg=" + (accentBg ? "accent" : lightBg ? "light" : "dark"), "lang=" + langChoice, "updates=" + (checkUpdates ? "1" : "0"), "anchor=" + anchor,
-                "scale=" + scale.ToString(CI), "opacity=" + opacity.ToString(CI),
+                "x=" + (tbMode && tbPreX != int.MinValue ? tbPreX : BodyPos.X).ToString(CI), "y=" + (tbMode && tbPreY != int.MinValue ? tbPreY : BodyPos.Y).ToString(CI),
+                "ontop=" + (onTop ? "1" : "0"), "locked=" + (locked ? "1" : "0"), "clickthrough=" + (clickThrough ? "1" : "0"), "hidehover=" + (hideHover ? "1" : "0"), "mini=" + (miniPref ? "1" : "0"), "hidden=" + (hidden ? "1" : "0"), "bg=" + ((tbMode ? tbUserAccent : accentBg) ? "accent" : (tbMode ? tbUserLight : lightBg) ? "light" : "dark"), "lang=" + langChoice, "updates=" + (checkUpdates ? "1" : "0"), "anchor=" + anchor,
+                "scale=" + scale.ToString(CI), "opacity=" + opacity.ToString(CI), "motion=" + motion.ToString(CI),
                 "order=" + string.Join(",", order), "hide=" + string.Join(",", hiddenFull), "minihide=" + string.Join(",", hiddenMini),
                 "off=" + string.Join(",", detailsOff), "on=" + string.Join(",", detailsOn), "compact=" + (compact ? "1" : "0"), "colors=" + ColorsText(),
                 "graph=" + (graphStyle == 1 ? "line" : graphStyle == 2 ? "bars" : "area"), "interval=" + intervalMs.ToString(CI), "history=" + graphSec.ToString(CI),
@@ -2961,7 +3019,7 @@ sealed partial class WidgetForm : Form
                 "fullscreen=" + (fsMode == 1 ? "mini" : fsMode == 2 ? "hide" : "off"), "hotkeys=" + (hotkeys ? "1" : "0"), "hoverapps=" + (hoverApps ? "1" : "0"),
                 "alerts=" + AlertsText(), "known=" + string.Join(",", known), "tips=" + (tipsSeen ? "1" : "0"),
                 "ministyle=" + (islandStyle ? "island" : "classic"), "islandpop=" + (islandPop ? "1" : "0"),
-                "minidir=" + (miniDir == 1 ? "row" : miniDir == 2 ? "column" : "auto"), "minivert=" + (miniVert ? "1" : "0"), "rtss=" + (rtss ? "1" : "0"), "pluginsoff=" + string.Join(",", plugins != null ? new List<string>(plugins.Disabled) : pluginsOff), "version=" + VersionText,
+                "minidir=" + (miniDir == 1 ? "row" : miniDir == 2 ? "column" : "auto"), "minivert=" + (miniVert ? "1" : "0"), "rtss=" + (rtss ? "1" : "0"), "taskbar=" + (tbMode ? "1" : "0"), "tbscreen=" + tbScreen, "pluginsoff=" + string.Join(",", plugins != null ? new List<string>(plugins.Disabled) : pluginsOff), "version=" + VersionText,
                 "notes=" + (doneNotes ?? "").Replace("\r", "").Replace("\n", "\\n") });
         }
         catch { }
@@ -2989,6 +3047,136 @@ sealed class KeepToolWindow : NativeWindow
             Marshal.WriteInt32(m.LParam, 4, (ex | 0x80 /*TOOLWINDOW*/) & ~0x40000 /*APPWINDOW*/);
         }
         base.WndProc(ref m);
+    }
+}
+
+// A small picture of a screen with nine spots; click one to snap the widget there. Painted by hand, so it needs no text.
+sealed class MenuPicker : ToolStripItem
+{
+    static readonly string[] Codes = { "TL", "TC", "TR", "ML", "MC", "MR", "BL", "BC", "BR" };
+    readonly float dpi; readonly Action<string> pick; int hot = -1;
+    public string Current;
+    public MenuPicker(float dpi, Action<string> pick) { this.dpi = dpi; this.pick = pick; Margin = Padding.Empty; }
+    public override Size GetPreferredSize(Size constrainingSize) { return new Size((int)Math.Round(150 * dpi), (int)Math.Round(62 * dpi)); }
+    RectangleF Screen_() { float w = 74 * dpi, h = 44 * dpi; return new RectangleF((Width - w) / 2f, (Height - h) / 2f, w, h); }
+    PointF Spot(int i)
+    {
+        var r = Screen_(); float px = 12 * dpi, py = 10 * dpi;
+        return new PointF(r.X + px + (r.Width - 2 * px) * (i % 3) / 2f, r.Y + py + (r.Height - 2 * py) * (i / 3) / 2f);
+    }
+    int HitTest(Point p)
+    {
+        int best = -1; float bd = 13 * dpi;
+        for (int i = 0; i < 9; i++) { var s = Spot(i); float d = (float)Math.Sqrt((s.X - p.X) * (s.X - p.X) + (s.Y - p.Y) * (s.Y - p.Y)); if (d < bd) { bd = d; best = i; } }
+        return best;
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        var r = Screen_();
+        using (var path = MenuLook.Round(r, 5 * dpi))
+        using (var pen = new Pen(MenuLook.Dim, 1.4f * dpi)) g.DrawPath(pen, path);
+        for (int i = 0; i < 9; i++)
+        {
+            var s = Spot(i); bool cur = Codes[i] == Current, h = i == hot;
+            float rad = (cur ? 4.4f : h ? 4.2f : 2.6f) * dpi;
+            if (h && !cur) using (var b = new SolidBrush(MenuLook.Hover)) g.FillEllipse(b, s.X - 8 * dpi, s.Y - 8 * dpi, 16 * dpi, 16 * dpi);
+            using (var b = new SolidBrush(cur ? MenuLook.Accent : h ? MenuLook.Text : MenuLook.Dim)) g.FillEllipse(b, s.X - rad, s.Y - rad, rad * 2, rad * 2);
+        }
+    }
+    protected override void OnMouseMove(MouseEventArgs e) { int h = HitTest(e.Location); if (h != hot) { hot = h; Invalidate(); } base.OnMouseMove(e); }
+    protected override void OnMouseLeave(EventArgs e) { hot = -1; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        int i = HitTest(e.Location); if (e.Button == MouseButtons.Left && i >= 0) pick(Codes[i]);
+    }
+}
+
+// A row of symbol buttons (gear, question mark, heart, power) that sit in the menu like one line.
+sealed class MenuIconRow : ToolStripItem
+{
+    public const int Gear = 0, Help = 1, Heart = 2, Power = 3, Pin = 4, Lock = 5, Bar = 6;
+    readonly float dpi; readonly int[] icons; readonly Action[] acts; readonly Func<bool>[] on; int hot = -1;
+    public MenuIconRow(float dpi, int[] icons, Action[] acts, Func<bool>[] on = null) { this.dpi = dpi; this.icons = icons; this.acts = acts; this.on = on; Margin = Padding.Empty; }
+    public override Size GetPreferredSize(Size constrainingSize) { return new Size((int)Math.Round(150 * dpi), (int)Math.Round(34 * dpi)); }
+    RectangleF Cell(int i) { float w = Math.Min((Width - 12 * dpi) / icons.Length, 56 * dpi), x0 = (Width - w * icons.Length) / 2f; return new RectangleF(x0 + w * i, 2 * dpi, w, Height - 4 * dpi); }
+    int HitTest(Point p) { for (int i = 0; i < icons.Length; i++) if (Cell(i).Contains(p)) return i; return -1; }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        for (int i = 0; i < icons.Length; i++)
+        {
+            var c = Cell(i); bool h = i == hot;
+            if (h) using (var p = MenuLook.Round(new RectangleF(c.X + 3 * dpi, c.Y, c.Width - 6 * dpi, c.Height), 5 * dpi)) using (var b = new SolidBrush(MenuLook.Hover)) g.FillPath(b, p);
+            Glyph(g, icons[i], c.X + c.Width / 2f, c.Y + c.Height / 2f, 8.5f * dpi, h, on != null && on[i]());
+        }
+    }
+    static void Glyph(Graphics g, int kind, float cx, float cy, float r, bool hot, bool lit)
+    {
+        Color col = lit ? MenuLook.Accent : hot ? MenuLook.Text : MenuLook.Dim; float w = Math.Max(1.4f, r / 5.5f);
+        using (var pen = new Pen(col, w) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+        {
+            if (kind == Gear)
+            {
+                float ri = r * 0.58f;
+                g.DrawEllipse(pen, cx - ri, cy - ri, ri * 2, ri * 2);
+                for (int k = 0; k < 8; k++)
+                {
+                    double a = k * Math.PI / 4;
+                    g.DrawLine(pen, cx + (float)Math.Cos(a) * ri * 1.3f, cy + (float)Math.Sin(a) * ri * 1.3f, cx + (float)Math.Cos(a) * r, cy + (float)Math.Sin(a) * r);
+                }
+                float rc = r * 0.2f; g.DrawEllipse(pen, cx - rc, cy - rc, rc * 2, rc * 2);
+            }
+            else if (kind == Help)
+            {
+                g.DrawEllipse(pen, cx - r, cy - r, r * 2, r * 2);
+                float q = r * 0.42f;
+                g.DrawArc(pen, cx - q, cy - r * 0.55f, q * 2, q * 2 * 0.95f, 190, 250);
+                g.DrawLine(pen, cx, cy + q * 0.55f, cx, cy + r * 0.22f);
+                using (var b = new SolidBrush(col)) g.FillEllipse(b, cx - w * 0.75f, cy + r * 0.5f - w * 0.75f, w * 1.5f, w * 1.5f);
+            }
+            else if (kind == Pin)
+            {
+                g.DrawLine(pen, cx - r * 0.55f, cy - r * 0.95f, cx + r * 0.55f, cy - r * 0.95f);
+                g.DrawLines(pen, new[] { new PointF(cx - r * 0.32f, cy - r * 0.95f), new PointF(cx - r * 0.32f, cy - r * 0.1f), new PointF(cx - r * 0.72f, cy + r * 0.28f), new PointF(cx + r * 0.72f, cy + r * 0.28f), new PointF(cx + r * 0.32f, cy - r * 0.1f), new PointF(cx + r * 0.32f, cy - r * 0.95f) });
+                g.DrawLine(pen, cx, cy + r * 0.28f, cx, cy + r);
+            }
+            else if (kind == Lock)
+            {
+                using (var p = MenuLook.Round(new RectangleF(cx - r * 0.75f, cy - r * 0.08f, r * 1.5f, r * 1.05f), r * 0.2f)) g.DrawPath(pen, p);
+                g.DrawArc(pen, cx - r * 0.45f, cy - r * 1.0f, r * 0.9f, r * 1.0f, 180, 180);
+                g.DrawLine(pen, cx - r * 0.45f, cy - r * 0.5f, cx - r * 0.45f, cy - r * 0.08f);
+                g.DrawLine(pen, cx + r * 0.45f, cy - r * 0.5f, cx + r * 0.45f, cy - r * 0.08f);
+            }
+            else if (kind == Bar) // a screen with its taskbar
+            {
+                using (var p = MenuLook.Round(new RectangleF(cx - r, cy - r * 0.78f, r * 2, r * 1.56f), r * 0.28f)) g.DrawPath(pen, p);
+                using (var b = new SolidBrush(col)) g.FillRectangle(b, cx - r * 0.72f, cy + r * 0.3f, r * 1.44f, r * 0.26f);
+            }
+            else if (kind == Heart)
+            {
+                using (var p = new GraphicsPath())
+                {
+                    float t = r * 1.05f, top = cy - r * 0.62f;
+                    p.AddBezier(cx, cy + t * 0.78f, cx - t * 1.25f, cy - t * 0.05f, cx - t * 0.55f, top - t * 0.45f, cx, top + t * 0.15f);
+                    p.AddBezier(cx, top + t * 0.15f, cx + t * 0.55f, top - t * 0.45f, cx + t * 1.25f, cy - t * 0.05f, cx, cy + t * 0.78f);
+                    using (var b = new SolidBrush(hot ? Color.FromArgb(255, 107, 150) : Color.FromArgb(222, 92, 132))) g.FillPath(b, p);
+                }
+            }
+            else
+            {
+                g.DrawArc(pen, cx - r * 0.82f, cy - r * 0.82f + r * 0.1f, r * 1.64f, r * 1.64f, -60, 300);
+                g.DrawLine(pen, cx, cy - r * 1.0f, cx, cy - r * 0.1f);
+            }
+        }
+    }
+    protected override void OnMouseMove(MouseEventArgs e) { int h = HitTest(e.Location); if (h != hot) { hot = h; Invalidate(); } base.OnMouseMove(e); }
+    protected override void OnMouseLeave(EventArgs e) { hot = -1; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        int i = HitTest(e.Location); if (e.Button == MouseButtons.Left && i >= 0) acts[i]();
     }
 }
 
