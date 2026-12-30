@@ -100,11 +100,18 @@ static class NowPlaying
         if (Playing && Stamp.Year > 2000) p += (DateTime.UtcNow - Stamp).TotalSeconds;
         return Math.Max(0, Math.Min(Dur, p));
     }
-    static int busy, failures;
+    static int busy, failures; static volatile bool faked;
+
+    // --shots: a made-up song, and no more polling, so pictures never show what is really playing.
+    public static void Fake(string title, string artist, string album, string app)
+    {
+        faked = true; Title = title; Artist = artist; Album = album; App = app; Art = null; ArtVersion++;
+        Has = true; Playing = true; Polled = true; Pos = 129; Dur = 214; Stamp = DateTime.UtcNow;
+    }
 
     public static void Poll()
     {
-        if (failures > 20 || Interlocked.CompareExchange(ref busy, 1, 0) != 0) return;
+        if (faked || failures > 20 || Interlocked.CompareExchange(ref busy, 1, 0) != 0) return;
         ThreadPool.QueueUserWorkItem(delegate
         {
             try { MediaSessions.Read(); failures = 0; }

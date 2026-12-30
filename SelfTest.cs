@@ -62,6 +62,8 @@ sealed partial class WidgetForm
     void Shots(string dir)
     {
         Sample(); Thread.Sleep(1000); Sample();
+        Thread.Sleep(2500); // let a reading that is still under way finish first
+        NowPlaying.Fake("Midnight Drive", "Neon Harbor", "City Lights", "Spotify"); Sample();
         hiddenFull.Clear(); hiddenMini.Clear(); detailsOff.Clear();
         scale = 1.25f / dpi; ApplyScale();
         Action<string> save = name => { Render(); canvas.Save(Path.Combine(dir, name + ".png"), System.Drawing.Imaging.ImageFormat.Png); };

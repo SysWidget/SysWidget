@@ -501,6 +501,7 @@ sealed partial class WidgetForm
     void TaskbarShots(string dir)
     {
         bool oldMini = miniPref; int oldDir = miniDir;
+        bool fpsHidden = hiddenMini.Add("fps"); // the FPS counter needs admin rights and would read "error" in a plain run
         var names = new[] { "red", "dark", "light" };
         var colors = new[] { Color.FromArgb(86, 10, 16), Color.FromArgb(32, 32, 32), Color.FromArgb(243, 243, 243) };
         try
@@ -517,20 +518,21 @@ sealed partial class WidgetForm
                     Render();
                     var home = Body; var win = WinRect; int bar = (int)Math.Round(48 * s);
                     int barTop = home.Y - win.Y - (bar - H) / 2;
-                    using (var bmp = new Bitmap(canvas.Width, Math.Max(canvas.Height, barTop + bar + 2), PixelFormat.Format32bppArgb))
+                    int pad = (int)(180 * s); // room on the left for the stand-in app buttons, so none sit under the strip
+                    using (var bmp = new Bitmap(pad + canvas.Width, Math.Max(canvas.Height, barTop + bar + 2), PixelFormat.Format32bppArgb))
                     using (var g = Graphics.FromImage(bmp))
                     {
                         g.Clear(Color.FromArgb(70, 82, 110));
                         using (var b = new SolidBrush(c)) g.FillRectangle(b, 0, barTop, bmp.Width, bmp.Height - barTop);
                         using (var b = new SolidBrush(lightBg ? Color.FromArgb(90, 90, 100) : Color.FromArgb(200, 200, 210)))
                             for (int k = 0; k < 4; k++) g.FillRectangle(b, 6 + k * (int)(40 * s), barTop + (bar - (int)(24 * s)) / 2, (int)(24 * s), (int)(24 * s));
-                        g.DrawImage(canvas, 0, 0);
+                        g.DrawImage(canvas, pad, 0);
                         bmp.Save(Path.Combine(dir, "taskbar-" + names[i] + (pass == 1 ? "-card" : "") + ".png"), ImageFormat.Png);
                     }
                     if (pass == 1) CloseIslandNow();
                 }
             }
         }
-        finally { tbMode = false; tbColorKnown = false; miniPref = oldMini; miniDir = oldDir; SetThemeQuiet(0); Relayout(); }
+        finally { if (fpsHidden) hiddenMini.Remove("fps"); tbMode = false; tbColorKnown = false; miniPref = oldMini; miniDir = oldDir; SetThemeQuiet(0); Relayout(); }
     }
 }
