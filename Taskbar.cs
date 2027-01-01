@@ -426,8 +426,11 @@ sealed partial class WidgetForm
         if (i + 1 < order.Count * 2) SetTaskbarMode(true, order[(i + 1) / 2], (i + 1) % 2 == 1); else SetTaskbarMode(false, "", false);
     }
 
-    void SetTaskbarMode(bool on, string screen, bool left = false)
+    bool tbSuspended; // taskbar mode is on, but a fullscreen app is in front: the widget floats as the mini widget meanwhile
+
+    void SetTaskbarMode(bool on, string screen, bool left = false, bool suspend = false)
     {
+        tbSuspended = suspend;
         if (!IsHandleCreated) { tbMode = on; tbScreen = screen; tbLeft = left; return; }
         CloseIslandNow();
         ChangeAnimated(delegate

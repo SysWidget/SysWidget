@@ -400,7 +400,7 @@ sealed partial class WidgetForm : Form
     Font fLabel, fValue, fSmall;
     float scale = 1f; int opacity = 100; bool miniPref;
     // Mini mode as chosen, or forced while a fullscreen app is in front (game-aware mode).
-    bool mini { get { return miniPref || tbMode || (fsActive && fsMode == 1); } }
+    bool mini { get { return miniPref || tbMode || tbSuspended || (fsActive && fsMode == 1); } }
     string anchor = ""; Point moveStart, grab;
     readonly StringFormat sf = (StringFormat)StringFormat.GenericTypographic.Clone();
     SolidBrush brLabel, brValue, brDim, brWarn, brHot;
@@ -1030,13 +1030,17 @@ sealed partial class WidgetForm : Form
     {
         if (!IsHandleCreated) return;
         bool full = FullscreenInFront(), a = fsMode != 0 && full;
+        // A fullscreen app takes the taskbar away: the widget then stands on the screen as the floating mini widget, where it
+        // last was there, and goes back into the taskbar when the taskbar returns.
+        if (tbMode && full && !tbSuspended && !morphing) SetTaskbarMode(false, tbScreen, tbLeft, true);
+        else if (tbSuspended && !full && !morphing) SetTaskbarMode(true, tbScreen, tbLeft, false);
         bool relayout = full != gameNow && Opt("fps", "games");
         gameNow = full;
         if (a != fsActive) { fsActive = a; if (!a) fsOverride = false; if (fsMode == 1) { Relayout(); relayout = false; } }
         if (relayout) Relayout(); // FPS appears or goes away
         if (!tbMode) EdgeChanged(full);
         // In the taskbar the widget goes with it: away while the taskbar is hidden (fullscreen app, auto-hide, Explorer restarting).
-        bool hide = tbMode ? (full || tbAway) && !hidden : fsActive && fsMode == 2 && !hidden && !fsOverride;
+        bool hide = tbMode ? tbAway && !hidden : fsActive && fsMode == 2 && !hidden && !fsOverride && !tbSuspended;
         if (hide == fsHiddenNow) return;
         fsHiddenNow = hide;
         if (hide) { HidePopup(); CloseIslandNow(); ShowWindow(Handle, 0 /*SW_HIDE*/); }
@@ -3021,7 +3025,7 @@ sealed partial class WidgetForm : Form
                 "fullscreen=" + (fsMode == 1 ? "mini" : fsMode == 2 ? "hide" : "off"), "hotkeys=" + (hotkeys ? "1" : "0"), "hoverapps=" + (hoverApps ? "1" : "0"),
                 "alerts=" + AlertsText(), "known=" + string.Join(",", known), "tips=" + (tipsSeen ? "1" : "0"),
                 "ministyle=" + (islandStyle ? "island" : "classic"), "islandpop=" + (islandPop ? "1" : "0"),
-                "minidir=" + (miniDir == 1 ? "row" : miniDir == 2 ? "column" : "auto"), "minivert=" + (miniVert ? "1" : "0"), "rtss=" + (rtss ? "1" : "0"), "taskbar=" + (tbMode ? "1" : "0"), "tbscreen=" + tbScreen, "tbside=" + (tbLeft ? "left" : "bar"), "pluginsoff=" + string.Join(",", plugins != null ? new List<string>(plugins.Disabled) : pluginsOff), "version=" + VersionText,
+                "minidir=" + (miniDir == 1 ? "row" : miniDir == 2 ? "column" : "auto"), "minivert=" + (miniVert ? "1" : "0"), "rtss=" + (rtss ? "1" : "0"), "taskbar=" + (tbMode || tbSuspended ? "1" : "0"), "tbscreen=" + tbScreen, "tbside=" + (tbLeft ? "left" : "bar"), "pluginsoff=" + string.Join(",", plugins != null ? new List<string>(plugins.Disabled) : pluginsOff), "version=" + VersionText,
                 "notes=" + (doneNotes ?? "").Replace("\r", "").Replace("\n", "\\n") });
         }
         catch { }
